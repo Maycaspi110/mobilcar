@@ -84,10 +84,11 @@ Before a run with the real car, connect the laptop to the car's Wi-Fi.
 | Command | What it does |
 |---|---|
 | `.venv\Scripts\python go.py` | live camera in Chrome + manual driving; the phone joins the laptop's hotspot and opens `http://192.168.137.1:8000` |
-| `.venv\Scripts\python go.py race` | The Golden Demo; at the end a short report (laps a minute, a drift score) and the run's folder opens |
+| `.venv\Scripts\python go.py race` | The Golden Demo, exactly [The_Golden_Demo.command](demo_run/pink_board/The_Golden_Demo.command) (checked 2026-12-21: offline replay, 0 of 1746 frames differ from commit 01d4823); at the end a short report (laps a minute, a drift score) and the run's folder opens |
 | `.venv\Scripts\python go.py race any` | the same on a light board of any colour with dark lines ([tools/pink30/any_board.py](tools/pink30/any_board.py)) |
-| `.venv\Scripts\python go.py race --fix 2 --speed 24` | a try at the drift after the top-left corner (`--fix 1/2/3`, configs `universal_pink_far / _corner / _kp30`) and a higher top speed |
+| `.venv\Scripts\python go.py race --fix 2 --speed 24` | a try at the drift after the top-left corner (`--fix 1/2/3/4`, configs `universal_pink_far / _corner / _kp30 / _rightlock`; car scores 2026-12-21: regular 42, fix 1 50, fix 2 52, fix 3 26) and a higher top speed |
 | `.venv\Scripts\python go.py test` | mini car test (wheels, a small push), step by step |
+| `.venv\Scripts\python go.py test --lock` | is there more right steering than full right today (0xE0 vs 0xFF)? needed before `--fix 4` |
 | `.venv\Scripts\python go.py stop` | stops the car from a second terminal |
 
 Run report and overhead-video comparison: `tools/run_report.py outputs/run_... --overhead VIDEO`.

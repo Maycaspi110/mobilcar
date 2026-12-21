@@ -133,7 +133,13 @@ class LanePipeline:
 
 
 _SHOWN: set[str] = set()
-_VIEW = {"clean": False}      # live window: v switches between the overlay (lines, HUD) and the clean camera
+_VIEW = {"clean": False}
+_STOP_CLICK = {"on": False}   # a double click on the live window stops the run (no keyboard needed)
+
+
+def _on_mouse(event, x, y, flags, param) -> None:
+    if event == cv2.EVENT_LBUTTONDBLCLK:
+        _STOP_CLICK["on"] = True      # live window: v switches between the overlay (lines, HUD) and the clean camera
 
 
 def _show(window: str, img: np.ndarray) -> bool:
@@ -146,10 +152,20 @@ def _show(window: str, img: np.ndarray) -> bool:
             cv2.setWindowProperty(window, cv2.WND_PROP_TOPMOST, 1)
         except cv2.error:                       # a backend without "topmost": the window still shows
             pass
-    key = cv2.waitKey(1) & 0xFF
-    if key in (ord("v"), ord("V")):
+        try:
+            cv2.setMouseCallback(window, _on_mouse)
+        except cv2.error:
+            pass
+    full = cv2.waitKey(1)
+    key = full & 0xFF
+    # the same physical keys with a Hebrew keyboard: Q types "/", V types "\u05d4" (he); space and Esc work in any
+    # language (the q key "did nothing" on a Hebrew keyboard, 2026-12-21)
+    if key in (ord("v"), ord("V")) or full == 0x05D4 or key == 0xD4:
         _VIEW["clean"] = not _VIEW["clean"]
-    return key not in (ord("q"), 27)
+    if _STOP_CLICK["on"]:
+        _STOP_CLICK["on"] = False
+        return False
+    return key not in (ord("q"), ord("Q"), ord("/"), ord(" "), 27)
 
 
 # ------------------------------------------------------------------ offline
@@ -522,7 +538,7 @@ def run_live(url: str, cfg: Config, out_base: str = "outputs", drive: bool = Fal
                     cv2.putText(shown, f"in {timing.fps_in():.0f} / proc {timing.fps_proc():.0f} fps  "
                                        f"lat {timing.last_total_ms():.0f} ms", (8, 16),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
-                keep_going = _show("mobilcar LIVE (q = quit, v = clean / lines)", shown)
+                keep_going = _show("mobilcar LIVE (double click / q / space / Esc = stop, v = clean / lines)", shown)
             if timing:
                 arrived = reader.pop_arrival(idx)
                 for p_idx, _, _ in pending:     # forget the skipped ones (keeps the dict small)

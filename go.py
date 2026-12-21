@@ -42,7 +42,7 @@ CAR_IP = "172.16.11.1"
 GOLDEN = ["tools/pink30/drive.py", "--drive", "--no-map", "--config", "config/universal_pink_anchor.json",
           "--start-max-speed", "20.5", "--start-cap-s", "25", "--max-speed", "22.0", "--label", "THE GOLDEN DEMO"]
 FIXES = {1: "config/universal_pink_far.json", 2: "config/universal_pink_corner.json",
-         3: "config/universal_pink_kp30.json"}   # go.py race --fix N
+         3: "config/universal_pink_kp30.json", 4: "config/universal_pink_rightlock.json"}   # go.py race --fix N
 QUIET = False
 
 
@@ -300,10 +300,13 @@ def main() -> None:
     ap.add_argument("--car-wifi", help="the car's Wi-Fi name (default: the saved WL_FPV_CAR_... one)")
     ap.add_argument("--stay", action="store_true", help="stay on the car's Wi-Fi at the end")
     ap.add_argument("--quiet", action="store_true", help="no window, terminal messages only")
-    ap.add_argument("--fix", type=int, choices=(1, 2, 3),
+    ap.add_argument("--fix", type=int, choices=(1, 2, 3, 4),
                     help="race: a try at the drift after the left U (1 = far point follows the bend, "
                          "config/universal_pink_far.json; 2 = that + an earlier turn, config/universal_pink_corner.json; "
-                         "3 = 2 + a stronger pull back to the centre, config/universal_pink_kp30.json)")
+                         "3 = 2 + a stronger pull back to the centre, config/universal_pink_kp30.json; "
+                         "4 = 2 + the full right steering range, config/universal_pink_rightlock.json)")
+    ap.add_argument("--lock", action="store_true",
+                    help="test: only the right-steering check (is there more range than full right today?)")
     ap.add_argument("--speed", type=float,
                     help="race on the pink board: the top speed after the slow start (The Golden Demo: 22). "
                          "For trying more laps a minute: go up in small steps (23, 24 ...) and watch the turns")
@@ -396,7 +399,7 @@ def main() -> None:
                            "overlay.mp4 = עם הקווים, הגבולות וההיגוי\n"
                            "original.mp4 = הצילום הנקי")
         else:
-            run(["car_calibration/mini_test.py"])
+            run(["car_calibration/mini_test.py"] + (["--lock"] if a.lock else []))
     finally:
         guard.stop.set()
         if started_hotspot:

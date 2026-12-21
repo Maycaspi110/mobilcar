@@ -286,3 +286,27 @@ def test_live_stops_on_go_stop_file(cfg, tmp_path, monkeypatch):
     assert time.monotonic() - t0 < 10.0
     assert not (out / ".stop").exists()
     assert len(read_csv(run_dir)) > 5                        # header + the frames before the stop
+
+
+def test_live_window_stops_with_a_hebrew_keyboard_and_a_double_click(monkeypatch):
+    """q on a Hebrew keyboard types "/"; space / Esc / a double click stop too; v (Hebrew "he") toggles the view."""
+    keys = []
+    monkeypatch.setattr(pipeline.cv2, "imshow", lambda *a: None)
+    monkeypatch.setattr(pipeline.cv2, "setWindowProperty", lambda *a: None)
+    monkeypatch.setattr(pipeline.cv2, "setMouseCallback", lambda *a: None)
+    monkeypatch.setattr(pipeline.cv2, "waitKey", lambda ms: keys.pop(0))
+    img = np.zeros((10, 10, 3), np.uint8)
+    for k in (ord("q"), ord("/"), ord(" "), 27):
+        keys.append(k)
+        assert pipeline._show("w", img) is False
+    keys.append(-1)
+    assert pipeline._show("w", img) is True
+    was = pipeline._VIEW["clean"]
+    keys.append(0x05D4)
+    assert pipeline._show("w", img) is True and pipeline._VIEW["clean"] is not was
+    pipeline._VIEW["clean"] = was
+    pipeline._on_mouse(pipeline.cv2.EVENT_LBUTTONDBLCLK, 0, 0, 0, None)
+    keys.append(-1)
+    assert pipeline._show("w", img) is False
+    keys.append(-1)
+    assert pipeline._show("w", img) is True

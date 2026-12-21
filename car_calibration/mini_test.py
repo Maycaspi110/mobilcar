@@ -93,11 +93,48 @@ def hold(link: CarLink, wheel: float, speed: float, seconds: float) -> None:
         time.sleep(0.05)
 
 
+def right_lock_check(link: CarLink, cfg) -> None:
+    """The car drives right turns at full right lock ~30 % of the time and goes wide after the top-left U.
+    Full right is sent as 0x80 + asg_steer_right_sat = 0xE0; full left as 0x01 (the radio's end). If the servo
+    turns further at 0xFF, the right turns can be tighter (config car.asg_steer_right_sat 127)."""
+    normal = cfg.asg_steer_right_sat
+    try:
+        ask("בדיקת הגה ימינה. שימי את הרכב כך שהגלגלים באוויר, והסתכלי על הגלגלים הקדמיים מלמעלה.\n"
+            "1) ימינה עד הסוף כמו היום. 2) ישר. 3) ימינה עם עוד טווח.")
+        say("1) ימינה כמו היום")
+        hold(link, 100.0, 0.0, 2.5)
+        say("2) ישר")
+        hold(link, 50.0, 0.0, 1.5)
+        say("3) ימינה עם עוד טווח")
+        cfg.asg_steer_right_sat = 127
+        hold(link, 100.0, 0.0, 2.5)
+        cfg.asg_steer_right_sat = normal
+        hold(link, 50.0, 0.0, 1.0)
+        if QUIET:
+            print(">> did the wheels turn further in 3 than in 1?")
+        else:
+            more = popup._dialog("בפעם השלישית הגלגלים פנו יותר ימינה מאשר בפעם הראשונה?", "בדיקת הגה",
+                                 [("כן, יותר", True, "#16a34a"), ("לא, אותו דבר", False, "#6b7280")])
+            say("כן: יש עוד טווח ימינה. ספרי לי, ונכין הגדרה שמשתמשת בו." if more else
+                "לא: ההגה כבר בקצה. הטווח לא מגביל את הפניות ימינה.")
+    except KeyboardInterrupt:
+        say("עוצרת.")
+    finally:
+        cfg.asg_steer_right_sat = normal
+        link.stop()
+        if WINDOW is not None:
+            time.sleep(3)
+            WINDOW.close()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     ap.add_argument("--dry-run", action="store_true", help="print the packets, send nothing")
     ap.add_argument("--quiet", action="store_true", help="no boxes on the screen, terminal only")
+    ap.add_argument("--lock", action="store_true",
+                    help="only the right-lock check: full right as driven today (byte 0xE0) and then the most the "
+                         "radio allows (0xFF); do the wheels turn further the second time?")
     a = ap.parse_args()
     if hasattr(signal, "SIGBREAK"):                         # go.py's stop button: stop like Ctrl+C
         signal.signal(signal.SIGBREAK, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
@@ -121,6 +158,9 @@ def main() -> None:
 
     link = CarLink(cfg, sock=PrintSocket() if a.dry_run else None)
     link.start()
+    if a.lock:
+        right_lock_check(link, cfg)
+        return
     try:
         ask("שלב 1: גלגלים ישרים, בלי גז, 2 שניות.")
         hold(link, 50.0, 0.0, 2.0)
