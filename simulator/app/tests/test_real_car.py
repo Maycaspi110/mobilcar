@@ -47,6 +47,17 @@ def test_no_reverse_ever(speed):
     assert CommandMap().ch2(speed) >= NEUTRAL
 
 
+def test_reverse_is_opt_in_and_gentle():
+    m = CommandMap(reverse_max=30)
+    assert m.ch2(0) == NEUTRAL and m.ch2(50) >= NEUTRAL          # forward and neutral are unchanged
+    assert m.ch2(-0.5) == NEUTRAL - 14                           # first reverse step = the dead zone
+    assert m.ch2(-100) == m.ch2(-500) == NEUTRAL - 30            # capped at reverse_max
+    assert NEUTRAL - 30 < m.ch2(-50) < NEUTRAL - 14
+    assert m.ch2(float("nan")) == NEUTRAL
+    with pytest.raises(ValueError):
+        CommandMap(reverse_max=10)                               # not above the dead zone
+
+
 def test_throttle_mapping_deadzone_and_cap():
     m = CommandMap(throttle_deadzone=14, throttle_max=38)
     assert m.ch2(0) == NEUTRAL                           # exact neutral = the brake

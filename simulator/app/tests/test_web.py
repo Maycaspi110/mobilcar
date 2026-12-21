@@ -152,6 +152,84 @@ def test_http_and_websocket(tmp_path):
         s.close()
 
 
+def test_reverse_only_when_allowed(tmp_path):
+    """A negative joystick speed is clipped to 0 unless allow_reverse is on; the page is told via status."""
+    for allow, expect in ((False, 0.0), (True, -20.0)):
+        car = FakeCar()
+        cfg = SessionConfig(require_client=False, races_dir=tmp_path, allow_reverse=allow)
+        s = DriveSession(car, Pipeline(), cfg).start()
+        try:
+            assert s.snapshot()["reverse_ok"] is allow
+            assert s.manual()
+            s.joystick(50, -20)
+            assert _wait(lambda: car.cmds and car.cmds[-1][2] == expect), (allow, car.cmds[-3:])
+            s.start_race()                                   # a race never reverses
+            time.sleep(0.3)
+            assert min(c[2] for c in car.cmds[-5:]) >= 0.0
+        finally:
+            s.close()
+
+
+def test_race_can_be_turned_off(tmp_path):
+    """Real car: the page's race (not The Golden Demo) is off; manual driving still works."""
+    car = FakeCar()
+    s = DriveSession(car, Pipeline(), SessionConfig(require_client=False, races_dir=tmp_path, race_enabled=False)).start()
+    try:
+        assert s.snapshot()["race_ok"] is False
+        assert s.start_race() is False and s.status.mode == "idle"
+        assert s.manual()
+    finally:
+        s.close()
+
+
+def test_view_clean_or_lines(tmp_path):
+    """The page picks the live video: lines (overlay, also in manual) or clean; driving is the joystick's."""
+    car = FakeCar()
+    s = DriveSession(car, Pipeline(), SessionConfig(require_client=False, races_dir=tmp_path)).start()
+    try:
+        assert s.snapshot()["view"] == "lines"
+        assert s.manual()
+        s.joystick(70, 15)
+        assert _wait(lambda: car.cmds and car.cmds[-1][1:] == (70.0, 15.0)), car.cmds[-3:]
+        s.set_view("clean")
+        assert s.snapshot()["view"] == "clean"
+        s.set_view("nonsense")
+        assert s.snapshot()["view"] == "clean"
+        time.sleep(0.3)
+        assert car.cmds[-1][1:] == (70.0, 15.0)
+    finally:
+        s.close()
+
+
+def test_latest_run_downloads(tmp_path):
+    """The page lists and downloads the files of the newest run folder (main project run_* or web_*)."""
+    import os
+
+    from fastapi.testclient import TestClient
+
+    s = DriveSession(FakeCar(), Pipeline(), SessionConfig(require_client=False, races_dir=tmp_path))
+    with TestClient(create_app(s)) as c:
+        assert c.get("/api/latest_run").json() == {"id": None, "files": []}       # empty folder
+        old = tmp_path / "run_20260101_000000"
+        new = tmp_path / "run_20260102_000000"
+        for d, stamp in ((old, 1_000_000), (new, 2_000_000)):
+            d.mkdir()
+            for name in ("original.mp4", "overlay.mp4", "commands.csv", "timing.csv", "demo30_detection.csv"):
+                (d / name).write_bytes(b"x" * 10)
+                os.utime(d / name, (stamp, stamp))
+        (new / ".original.raw").write_bytes(b"x")                                   # hidden temp file: not offered
+        (new / "notes.exe").write_bytes(b"x")                                       # unknown type: not offered
+        (tmp_path / "web_manual_x.zip").write_bytes(b"x")                           # a zip beside the folders: ignored
+        run = c.get("/api/latest_run").json()
+        assert run["id"] == new.name
+        assert [f["name"] for f in run["files"]] == ["original.mp4", "overlay.mp4", "commands.csv", "timing.csv",
+                                                     "demo30_detection.csv"]
+        assert c.get("/api/latest_run/commands.csv").content == b"x" * 10
+        for bad in ("..%2Frun_20260101_000000%2Fcommands.csv", "%2e%2e%2f%2e%2e%2fsecret", ".original.raw",
+                    "notes.exe", "missing.csv"):
+            assert c.get(f"/api/latest_run/{bad}").status_code == 404, bad
+
+
 def test_race_lap_count_in_status(tmp_path):
     """REQ-69: laps completed since the race started, from the source's lap counter."""
     car = FakeCar()

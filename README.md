@@ -17,7 +17,7 @@ Start here: this README (problem, scope, quick start), then the assignment check
 
 | Folder / file | What it is | Status |
 |---|---|---|
-| [run.py](run.py), [run_demo17.py](run_demo17.py) | Command-line entries: overlay on a video, live car, simulator | active |
+| [run.py](run.py), [run_demo17.py](run_demo17.py), [run_web.py](run_web.py) | Command-line entries: overlay on a video, live car, simulator; phone web app | active |
 | [src/mobilcar/](src/mobilcar/) | Detection, control, overlay, recording, car link | active |
 | [tools/](tools/) | Demo drivers (The Golden Demo runs [tools/pink30/drive.py](tools/pink30/drive.py)), simulator bench, replay and analysis tools ([README](tools/README.md)) | active |
 | [config/](config/) | Parameters (JSON), one file per version ([README](config/README.md)). [config/archive/](config/archive/) holds the oldest versions | active; archive = history |
@@ -26,7 +26,7 @@ Start here: this README (problem, scope, quick start), then the assignment check
 | [simulator/](simulator/) | Our board simulator (camera, car model, tracks, referee) | active |
 | [tests/](tests/) | pytest unit tests | active |
 | [races/](races/) | Recorded races: CSV in git, videos on Drive ([README](races/README.md)) | active (results) |
-| [docs/](docs/) | SRS, simulation review, simulator, algorithm, training, testing, results | active |
+| [docs/](docs/) | SRS, simulation review, simulator, algorithm, training, testing, results, [phone web app](docs/WEB_APP.md) | active |
 | [vendor/asg4/](vendor/asg4/) | Vendored detection and control code from ASG4_OOP | active (dependency) |
 | [extras/](extras/) | Extra work: live track mapping, with the GIF shown below | extra |
 | outputs/ | Run output folder, created when a run is saved; not in git | generated |
@@ -78,6 +78,21 @@ Before a run with the real car, connect the laptop to the car's Wi-Fi.
 ```
 
 **2. Simulator.** Our board simulator is included ([simulator/](simulator/)). Double-click [demo_run/simulator/demo3_sim_universal.command](demo_run/simulator/demo3_sim_universal.command) or see [docs/SIMULATOR.md](docs/SIMULATOR.md) section 0.
+
+**Windows, one command for the real car: [go.py](go.py).** It joins the car's Wi-Fi, opens the live camera, shows messages in Hebrew in a window on top (with a red stop button), and goes back to the previous Wi-Fi at the end.
+
+| Command | What it does |
+|---|---|
+| `.venv\Scripts\python go.py` | live camera in Chrome + manual driving; the phone joins the laptop's hotspot and opens `http://192.168.137.1:8000` |
+| `.venv\Scripts\python go.py race` | The Golden Demo; at the end a short report (laps a minute, a drift score) and the run's folder opens |
+| `.venv\Scripts\python go.py race any` | the same on a light board of any colour with dark lines ([tools/pink30/any_board.py](tools/pink30/any_board.py)) |
+| `.venv\Scripts\python go.py race --fix 2 --speed 24` | a try at the drift after the top-left corner (`--fix 1/2/3`, configs `universal_pink_far / _corner / _kp30`) and a higher top speed |
+| `.venv\Scripts\python go.py test` | mini car test (wheels, a small push), step by step |
+| `.venv\Scripts\python go.py stop` | stops the car from a second terminal |
+
+Run report and overhead-video comparison: `tools/run_report.py outputs/run_... --overhead VIDEO`.
+
+**Phone web app (manual driving, KILL, downloads).** `.venv\Scripts\python run_web.py` (Windows) or `.venv/bin/python run_web.py`, then open <http://localhost:8000>. Simulator car by default; see [docs/WEB_APP.md](docs/WEB_APP.md).
 
 **3. The real car.** Connect the laptop to the car's WiFi, put the car on the track, and double-click
 [demo_run/pink_board/The_Golden_Demo.command](demo_run/pink_board/The_Golden_Demo.command). Press `q` or Ctrl+C to stop.

@@ -255,9 +255,12 @@ class CurveLane:
         strip = frame[y0:]
         hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
         S, V = hsv[..., 1], hsv[..., 2]
-        chroma = (strip.max(axis=2).astype(np.int16) - strip.min(axis=2))
+        # per-pixel max / min over B, G, R with OpenCV: the same values as strip.max(axis=2) / .min(axis=2),
+        # but numpy's channel-axis reduction took ~3.8 ms each on Windows (2026-12-21, Ryzen laptop) vs ~0.3 here
+        b, g, r = cv2.split(strip)
+        M = cv2.min(cv2.min(b, g), r)
+        chroma = cv2.max(cv2.max(b, g), r).astype(np.int16) - M
         # darkness on the darkest channel: black ink is dark in all three, blue ink in red (its V stays high)
-        M = strip.min(axis=2)
         closed = cv2.morphologyEx(M, cv2.MORPH_CLOSE, self._kclose)
         Vf, Cf = M.astype(np.int16), closed.astype(np.int16)
         colour_ok = chroma < c.ink_chroma_max

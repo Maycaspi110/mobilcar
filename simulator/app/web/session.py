@@ -70,6 +70,8 @@ class SessionConfig:
     joy_timeout_s: float = 0.5          # manual: joystick older than this -> speed 0 (dead man)
     require_client: bool = True         # client watchdog on (off for scripted / laptop-only use)
     race_client_kill: bool = False      # True: a lost client also kills a running race
+    allow_reverse: bool = False         # manual driving may send a negative speed (reverse); never in a race
+    race_enabled: bool = True           # False: the page's autonomous race is off (real car: use go.py race)
     realtime: bool = True               # pace a virtual-clock car (SimCar) to the wall clock
     races_dir: Path = Path("races")
     jpeg_quality: int = 70
@@ -103,6 +105,9 @@ class Status:
     speed: float = 0.0
     race_left_s: float | None = None
     lap_counting: bool = False          # REQ-69: the source counts laps (sim); False -> page shows N/A
+    reverse_ok: bool = False            # the page may offer reverse (S key) in manual mode
+    race_ok: bool = True                # the page may offer the autonomous race
+    view: str = "lines"                 # live video: "lines" (overlay: lane, wheel, speed) or "clean" (camera only)
     laps: int | None = None             # loops completed in the current / last race
     recording: str | None = None
     watchdog: bool = False
@@ -138,7 +143,8 @@ class DriveSession:
         self._lap0 = 0
         self._car_lock = threading.Lock()
         self._lock = threading.RLock()
-        self.status = Status(lap_counting=lap_count is not None)
+        self.status = Status(lap_counting=lap_count is not None, reverse_ok=self.cfg.allow_reverse,
+                             race_ok=self.cfg.race_enabled)
         self._joy = (50.0, 0.0)
         self._joy_wall = 0.0
         self._race_cap = 100.0                    # S13r: the page's speed cap (keys 1-0) also caps the race
@@ -205,12 +211,18 @@ class DriveSession:
             with self._lock:
                 self._race_cap = float(np.clip(cap, 0.0, 100.0))
 
+    def set_view(self, view: str) -> None:
+        """The live video: "lines" (overlay) or "clean" (camera only). The recordings are not affected."""
+        if view in ("lines", "clean"):
+            self.status.view = view
+
     def joystick(self, wheel: float, speed: float) -> None:
         self.heartbeat()
         wheel, speed = float(wheel), float(speed)
         if not (math.isfinite(wheel) and math.isfinite(speed)):
             return                                   # NaN / inf never reach the car
-        self._joy = (float(np.clip(wheel, 0, 100)), float(np.clip(speed, 0, 100)))
+        low = -100 if self.cfg.allow_reverse else 0       # a negative speed is reverse: only when enabled
+        self._joy = (float(np.clip(wheel, 0, 100)), float(np.clip(speed, low, 100)))
         self._joy_wall = time.perf_counter()
 
     def manual(self) -> bool:
@@ -226,7 +238,7 @@ class DriveSession:
     def start_race(self) -> bool:
         """Autonomous 60 s race; always records a bundle."""
         with self._lock:
-            if self.status.mode == "killed":
+            if self.status.mode == "killed" or not self.cfg.race_enabled:
                 return False
             self._end_race()
             self._reset_pipe = True                # the control thread resets before its next step
@@ -401,6 +413,8 @@ class DriveSession:
             r = self.pipe.step(frame, t)
             wheel, speed = r.cmd.wheel, min(r.cmd.speed, self._race_cap)
         elif mode == "manual":
+            if self.status.view == "lines":           # display only: the lane lines on the live video;
+                r = self.pipe.step(frame, t)          # the joystick still drives (r.cmd is not used)
             fresh = time.perf_counter() - self._joy_wall <= self.cfg.joy_timeout_s
             wheel, speed = self._joy if fresh else (self._joy[0], 0.0)
         else:
@@ -522,11 +536,12 @@ class DriveSession:
         if self._out_q.qsize() > 2 and now - self._last_jpeg < 0.2:
             return                                 # catching up: skip stream frames, not bundle frames
         self._last_jpeg = now
-        h, w = ovl.shape[:2]
+        live = item.frame if self.status.view == "clean" else ovl   # the page's choice; bundles keep both
+        h, w = live.shape[:2]
         if w > self.cfg.stream_width:
-            ovl = cv2.resize(ovl, (self.cfg.stream_width, round(h * self.cfg.stream_width / w)),
-                             interpolation=cv2.INTER_AREA)
-        ok, buf = cv2.imencode(".jpg", ovl, [cv2.IMWRITE_JPEG_QUALITY, self.cfg.jpeg_quality])
+            live = cv2.resize(live, (self.cfg.stream_width, round(h * self.cfg.stream_width / w)),
+                              interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", live, [cv2.IMWRITE_JPEG_QUALITY, self.cfg.jpeg_quality])
         if ok:
             with self._jpeg_cond:
                 self._jpeg, self._jpeg_seq = buf.tobytes(), self._jpeg_seq + 1

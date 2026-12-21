@@ -36,6 +36,7 @@ from mobilcar.config import load_config
 from mobilcar.room_map import RoomMapDrive
 
 from tools.pink30.enhancer import EnhanceResult, PinkBoardEnhancer
+from tools.pink30.any_board import AnyBoardEnhancer
 
 PROFILE = ROOT / "config/universal_pink_anchor.json"
 
@@ -277,6 +278,7 @@ def run_offline(
     start_max_speed: float | None = None,
     start_cap_s: float = 0.0,
     label: str | None = None,
+    board: str = "pink",
 ) -> Path:
     """Replay an existing recorded run synchronously through Demo 30."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -292,6 +294,7 @@ def run_offline(
         start_max_speed=start_max_speed,
         start_cap_s=start_cap_s,
         label=label,
+        enhancer=AnyBoardEnhancer() if board == "any" else None,
     )
 
     rows = {}
@@ -345,6 +348,9 @@ def main() -> None:
     ap.add_argument("--start-cap-s", type=float, default=0.0, help="Duration in seconds of --start-max-speed (e.g. 25.0)")
     ap.add_argument("--label", type=str, default=None, help="Optional custom HUD banner title (e.g. 'THE GOLDEN DEMO')")
     ap.add_argument("--render", action="store_true", help="Offline --video mode: also write overlay_demo30.mp4")
+    ap.add_argument("--board", choices=("pink", "any"), default="pink",
+                    help="pink (default, The Golden Demo) or any: a light board of any colour with dark lines "
+                         "(tools/pink30/any_board.py)")
     args = ap.parse_args()
 
     board_cm = (float(args.board_cm[0]), float(args.board_cm[1])) if args.board_cm else None
@@ -361,6 +367,7 @@ def main() -> None:
             start_max_speed=args.start_max_speed,
             start_cap_s=args.start_cap_s,
             label=args.label,
+            board=args.board,
         )
         print(f"Demo 30 offline results saved to {out}")
         return
@@ -378,6 +385,7 @@ def main() -> None:
         start_max_speed=args.start_max_speed,
         start_cap_s=args.start_cap_s,
         label=args.label,
+        enhancer=AnyBoardEnhancer() if args.board == "any" else None,
     )
 
     orig_factory = asg_engine.make_pipeline

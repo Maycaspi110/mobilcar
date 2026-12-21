@@ -26,6 +26,9 @@
   .app > * , .left > *, .side > * { margin-inline:6px; }
   .view { position:relative; background:#000; margin-inline:0 !important; order:1; flex:0 0 auto; }
   #video { display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#000; }
+  #b-view { position:absolute; top:8px; left:8px; z-index:2; padding:6px 12px; font-weight:800; font-size:14px;
+            background:#000a; border:1px solid #ffffff55; border-radius:8px; color:#fff; }
+  #b-view.clean { background:#1d4ed8cc; }
   .status { order:2; } .killrow { order:3; } .cmds { order:4; } .deck { order:5; }
   #pads { order:6; } .bundles { order:7; } .drive { display:none; }
 
@@ -244,6 +247,7 @@
   <div class="left">
     <section class="view" aria-label="Live FPV overlay">
       <img id="video" src="/video.mjpg" alt="Live FPV overlay video">
+      <button type="button" id="b-view" title="Clean camera / lines (V)">קווים ✓</button>
     </section>
 
     <section class="deck card" aria-label="Race telemetry">
@@ -300,7 +304,7 @@
         <div class="legend">
           <span><b>W ↑</b> throttle (hold)</span>
           <span><b>A D ← →</b> steer</span>
-          <span><b>S ↓</b> brake, no reverse</span>
+          <span id="lg-s"><b>S ↓</b> brake, no reverse</span>
           <span><b>Q</b> cruise at the cap (no W needed)</span>
           <span><b>1-0</b> cap 10-100 % · <b>- =</b> ±5 %</span>
         </div>
@@ -316,7 +320,7 @@
     </div>
 
     <section class="bundles card" id="bundlebox">
-      <button type="button" class="bhead" id="b-bundles" aria-expanded="false" aria-controls="bundles">Race bundles<span class="count" id="bcount"></span></button>
+      <button type="button" class="bhead" id="b-bundles" aria-expanded="false" aria-controls="bundles">Downloads<span class="count" id="bcount"></span></button>
       <div id="bundles">–</div>
     </section>
   </aside>
@@ -356,6 +360,7 @@ const pad = {steer: false, speed: false, wheel: 50, v: 0};
 const kb = {wheel: 50, v: 0, max: 60, cruise: false};
 const held = new Set();
 const approach = (x, target, step) => x < target ? Math.min(x + step, target) : Math.max(x - step, target);
+const REVERSE_CAP = 30;               // reverse never goes above 30 % of its range, whatever the speed cap is
 const RAMP_PER_TICK = 3;              // % per 50 ms tick: 60 % in 1 s, so a human can feather the throttle (S13b)
 
 function stepKeys() {
@@ -363,7 +368,9 @@ function stepKeys() {
   kb.wheel = approach(kb.wheel, target, 18);                       // full lock in ~0.15 s
   if (held.has("down")) setCruise(false);                         // S / brake always ends cruise
   const go = (held.has("up") || kb.cruise) && !held.has("down");
-  kb.v = go ? approach(kb.v, kb.max, RAMP_PER_TICK) : 0;           // ramp up (or down to a lower cap), stop at once
+  const rev = st.reverse_ok && st.mode === "manual" && held.has("down") && !held.has("up");   // --allow-reverse only
+  if (rev) kb.v = approach(Math.min(kb.v, 0), -Math.min(kb.max, REVERSE_CAP), RAMP_PER_TICK);  // S held: back up, gently
+  else kb.v = go ? approach(Math.max(kb.v, 0), kb.max, RAMP_PER_TICK) : 0;   // ramp up (or down to a lower cap), stop at once
 }
 function setCruise(on) {              // cruise: hold the speed cap without holding W; every dead-man path ends it
   if (kb.cruise === on) return;
@@ -397,6 +404,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) relea
 const DRIVE = {KeyW: "up", ArrowUp: "up", KeyS: "down", ArrowDown: "down",
                KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right"};
 const KEYCMD = {KeyM: "manual", KeyR: "race", KeyX: "idle", KeyE: "arm"};
+function toggleView() { send({type: "view", view: st.view === "clean" ? "lines" : "clean"}); }   // V / the button
 const isKill = e => e.code === "Space" || e.code === "Escape";
 
 addEventListener("keydown", e => {
@@ -413,6 +421,7 @@ addEventListener("keydown", e => {
   if (e.repeat) return;
   if (KEYCMD[e.code]) { e.preventDefault(); cmd(KEYCMD[e.code]); }
   else if (e.code === "KeyC") { e.preventDefault(); toggleRec(); }
+  else if (e.code === "KeyV") { e.preventDefault(); toggleView(); }
   else if (/^Digit\d$/.test(e.code)) { setCap(+e.code.slice(5)); toast(`Speed cap ${kb.max} % (manual + race)`); }
   else if (e.code === "Minus" || e.code === "Equal") {
     e.preventDefault(); setCapPct(kb.max + (e.code === "Equal" ? 5 : -5)); toast(`Speed cap ${kb.max} % (manual + race)`);
@@ -474,42 +483,49 @@ $("kill").addEventListener("pointerdown", e => { e.preventDefault(); kill(); });
 $("kill").addEventListener("keydown", e => { if (e.key === "Enter") kill(); });
 document.querySelectorAll("button[data-cmd]").forEach(b => b.addEventListener("click", () => { cmd(b.dataset.cmd); b.blur(); }));
 $("b-rec").addEventListener("click", () => { toggleRec(); $("b-rec").blur(); });
+$("b-view").addEventListener("click", () => { toggleView(); $("b-view").blur(); });
 function toggleRec() { cmd(st.recording ? "stop_record" : "record"); }
 $("b-pads").addEventListener("click", () => {
   const on = $("app").classList.toggle("pads-on");
   $("b-pads").setAttribute("aria-expanded", on); $("b-pads").blur();
 });
 function openBundles(on) { $("bundlebox").classList.toggle("open", on); $("b-bundles").setAttribute("aria-expanded", on); }
-$("b-bundles").addEventListener("click", () => { openBundles(!$("bundlebox").classList.contains("open")); $("b-bundles").blur(); });
+$("b-bundles").addEventListener("click", () => { openBundles(!$("bundlebox").classList.contains("open")); loadBundles(); $("b-bundles").blur(); });
 openBundles(matchMedia("(min-width: 900px)").matches);   // desktop: list shown; phone: tap to open a sheet
 
 // ---------- status ----------
-const MODE_TEXT = {idle: "ARMED · IDLE", manual: "MANUAL", race: "RACE", killed: "KILLED"};
+const MODE_TEXT = {idle: "ARMED \u00b7 IDLE", manual: "MANUAL", race: "RACE", killed: "KILLED"};
 function show(m) {
   const was = st.recording; st = m;
   const killed = m.mode === "killed";
-  $("mode").textContent = MODE_TEXT[m.mode] || (m.mode || "–").toUpperCase(); $("mode").className = "badge " + m.mode;
+  $("mode").textContent = MODE_TEXT[m.mode] || (m.mode || "\u2013").toUpperCase(); $("mode").className = "badge " + m.mode;
   $("wd").hidden = !m.watchdog;
+  $("b-view").textContent = m.view === "clean" ? "\u05e0\u05e7\u05d9 (\u05d1\u05dc\u05d9 \u05e7\u05d5\u05d5\u05d9\u05dd)" : "\u05e7\u05d5\u05d5\u05d9\u05dd \u2713";
+  $("b-view").classList.toggle("clean", m.view === "clean");
   $("client").hidden = m.client_ok !== false || !["race", "manual"].includes(m.mode);
   $("errs").hidden = !m.errors; $("errs").textContent = `${m.errors} errors`; $("errs").title = m.message || "";
   $("rec").hidden = !m.recording; $("rec").title = m.recording || "";
   $("killinfo").hidden = m.last_kill_ms == null;
-  $("killinfo").textContent = killed ? `${m.kill_reason} · ${m.last_kill_ms} ms` : `last kill ${m.last_kill_ms} ms`;
+  $("killinfo").textContent = killed ? `${m.kill_reason} \u00b7 ${m.last_kill_ms} ms` : `last kill ${m.last_kill_ms} ms`;
   $("kill").classList.toggle("latched", killed);
-  $("killtxt").textContent = killed ? "KILLED · press Arm" : "KILL";
+  $("killtxt").textContent = killed ? "KILLED \u00b7 press Arm" : "KILL";
   $("b-arm").classList.toggle("attn", killed);
-  $("b-manual").disabled = $("b-race").disabled = killed;
+  $("b-manual").disabled = killed;
+  $("b-race").disabled = killed || m.race_ok === false;
+  $("b-race").title = m.race_ok === false ? "Autonomous run: go.py race (The Golden Demo, camera window on the laptop)"
+                                          : "Start the 60 s autonomous race (R)";
   $("b-manual").setAttribute("aria-pressed", m.mode === "manual");
   $("b-race").setAttribute("aria-pressed", m.mode === "race");
   $("b-rec").setAttribute("aria-pressed", !!m.recording);
-  $("left").textContent = m.race_left_s == null ? "–" : m.race_left_s.toFixed(1); $("left-u").hidden = m.race_left_s == null;
-  $("laps").textContent = !m.lap_counting ? "N/A" : (m.laps == null ? "–" : m.laps);   // REQ-69
+  $("left").textContent = m.race_left_s == null ? "\u2013" : m.race_left_s.toFixed(1); $("left-u").hidden = m.race_left_s == null;
+  $("laps").textContent = !m.lap_counting ? "N/A" : (m.laps == null ? "\u2013" : m.laps);   // REQ-69
   gauge("g-wheel", m.wheel, true); $("wheel").textContent = m.wheel.toFixed(0) + "%";
-  gauge("g-speed", m.speed, false); $("speed").textContent = m.speed.toFixed(0) + "%";
-  $("t-fps").textContent = m.fps ?? "–";
-  $("t-ms").textContent = m.proc_ms ?? "–";
+  gauge("g-speed", Math.abs(m.speed), false); $("speed").textContent = m.speed.toFixed(0) + "%";
+  $("lg-s").innerHTML = m.reverse_ok ? "<b>S &darr;</b> hold = reverse (gentle), release = stop" : "<b>S &darr;</b> brake, no reverse";
+  $("t-fps").textContent = m.fps ?? "\u2013";
+  $("t-ms").textContent = m.proc_ms ?? "\u2013";
   const sim = m.sim_exits != null;
-  $("t-exits").textContent = sim ? m.sim_exits : "–"; $("t-cte").textContent = sim ? m.sim_cte_cm : "–";
+  $("t-exits").textContent = sim ? m.sim_exits : "\u2013"; $("t-cte").textContent = sim ? m.sim_cte_cm : "\u2013";
   $("p-exits").className = "pill" + (!sim ? " na" : m.sim_exits > 0 ? " bad" : "");
   $("p-cte").className = "pill" + (!sim ? " na" : Math.abs(m.sim_cte_cm) > 10 ? " warn" : "");
   $("extra").textContent = m.message || "";
@@ -525,20 +541,31 @@ function showLink() {
   $("link").textContent = ok ? "LIVE" : "OFFLINE"; $("link").className = "chip " + (ok ? "ok" : "bad");
 }
 function onReply(m) {
-  if (m.ok === false) toast(st.mode === "killed" ? "Killed: press Arm (E) first" : `${m.reply} refused`);
+  if (m.ok === false) toast(st.mode === "killed" ? "Killed: press Arm (E) first"
+                           : m.reply === "race" && st.race_ok === false ? "Autonomous run: go.py race" : `${m.reply} refused`);
   if (m.reply === "kill" && m.kill_ms != null) toast(`Killed in ${m.kill_ms} ms`);
   if (m.reply === "record" || m.reply === "stop_record") loadBundles();
 }
 let toastT = 0;
 function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 1400); }
 
+function fmtSize(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " kB"; }
 async function loadBundles() {
-  try {
-    const list = await (await fetch("/api/bundles")).json();
-    $("bcount").textContent = list.length ? list.length : "";
-    $("bundles").innerHTML = list.length ? list.slice(0, 10).map(b =>
-      `<div><a href="/api/bundle/${encodeURIComponent(b.id)}">${b.id}.zip</a><span>${b.files.length} files</span></div>`).join("") : "none yet";
-  } catch (_) { /* offline: keep the old list */ }
+  // Downloads: (1) every file of the newest run folder in outputs/, (2) the zips of the web app's own bundles
+  let latest = null, list = [];
+  try { latest = await (await fetch("/api/latest_run")).json(); } catch (_) { /* offline: keep the old list */ }
+  try { list = await (await fetch("/api/bundles")).json(); } catch (_) { return; }
+  const files = latest && latest.files ? latest.files : [];
+  $("bcount").textContent = files.length || list.length ? (files.length ? files.length + " files" : list.length) : "";
+  $("bundles").innerHTML =
+    `<div><span class="lbl">Latest run${files.length ? " \u00b7 " + latest.id : ""}</span></div>` +
+    (files.length ? files.map(f =>
+      `<div><a href="/api/latest_run/${encodeURIComponent(f.name)}" download>${f.name}</a><span>${fmtSize(f.size)}</span></div>`).join("")
+      : "<div><span>no run in outputs/ yet</span></div>") +
+    `<div><span class="lbl">Web app bundles (zip)</span></div>` +
+    (list.length ? list.slice(0, 10).map(b =>
+      `<div><a href="/api/bundle/${encodeURIComponent(b.id)}">${b.id}.zip</a><span>${b.files.length} files</span></div>`).join("")
+      : "<div><span>none yet</span></div>");
 }
 
 // Keep the phone screen on where the browser allows it (secure context only: localhost / https).

@@ -39,6 +39,11 @@ class CommandMap:
     steer_right_sat: int = 0
     steer_left_sat: int = 0
     steer_ext_knee: float = 0.9
+    # Reverse: 0 = off (the default: CH2 never goes below 0x80). > 0 = a negative speed maps to
+    # CH2 = 0x80 - (throttle_deadzone .. reverse_max). Only the web app's `--allow-reverse` switches it on,
+    # for manual driving; nothing autonomous ever sends a negative speed. The reverse byte direction
+    # (CH2 < 0x80) and its dead zone are an assumption, not yet measured on the car.
+    reverse_max: int = 0
 
     def __post_init__(self):
         for sat, mx in ((self.steer_right_sat, self.steer_right_max), (self.steer_left_sat, self.steer_left_max)):
@@ -48,6 +53,8 @@ class CommandMap:
             raise ValueError("steer_ext_knee must be in [0.5, 1)")
         if not (0 <= self.throttle_deadzone < self.throttle_max <= 127):
             raise ValueError("need 0 <= throttle_deadzone < throttle_max <= 127")
+        if self.reverse_max and not (self.throttle_deadzone < self.reverse_max <= 127):
+            raise ValueError("reverse_max must be 0 (off) or in throttle_deadzone+1..127")
         if not (0 < self.steer_right_max <= 127 and 0 < self.steer_left_max <= 127):
             raise ValueError("steer maxima must be in 1..127")
         if abs(self.steer_trim) > 40:
@@ -65,7 +72,12 @@ class CommandMap:
         return max(0, min(255, round(NEUTRAL + self.steer_trim + off)))
 
     def ch2(self, speed: float) -> int:
-        """speed % -> CH2, always >= 0x80 (hard no-reverse clamp)."""
+        """speed % -> CH2, always >= 0x80 (hard no-reverse clamp) unless `reverse_max` is on: then a
+        negative speed (-100..0 %) gives CH2 below 0x80."""
+        if self.reverse_max and math.isfinite(speed) and speed < 0.0:
+            r = min(100.0, -float(speed))
+            v = self.throttle_deadzone + r / 100.0 * (self.reverse_max - self.throttle_deadzone)
+            return max(NEUTRAL - self.reverse_max, min(NEUTRAL, round(NEUTRAL - v)))
         s = 0.0 if not math.isfinite(speed) else min(100.0, max(0.0, float(speed)))
         if s <= 0.0:
             return NEUTRAL

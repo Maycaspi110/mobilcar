@@ -252,3 +252,37 @@ def test_config_rejects_unknown_key(tmp_path):
     p.write_text('{"controller": {"no_such_key": 1}}')
     with pytest.raises(KeyError):
         load_config(p)
+
+
+def test_live_stops_on_go_stop_file(cfg, tmp_path, monkeypatch):
+    """`go.py stop` from another terminal leaves outputs/.stop: the live run stops and saves (like q)."""
+    import threading
+    frame = make_frame(cfg)
+
+    class EndlessCap:
+        def __init__(self, url):
+            pass
+
+        def set(self, *a):
+            pass
+
+        def isOpened(self):
+            return True
+
+        def read(self):
+            time.sleep(0.02)
+            return True, frame
+
+        def release(self):
+            pass
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / ".stop").touch()                                  # an old file must not stop the new run
+    monkeypatch.setattr(pipeline.cv2, "VideoCapture", EndlessCap)
+    threading.Timer(1.0, lambda: (out / ".stop").touch()).start()
+    t0 = time.monotonic()
+    run_dir = pipeline.run_live("rtsp://fake", cfg, str(out), drive=False, show=False, seconds=20.0)
+    assert time.monotonic() - t0 < 10.0
+    assert not (out / ".stop").exists()
+    assert len(read_csv(run_dir)) > 5                        # header + the frames before the stop

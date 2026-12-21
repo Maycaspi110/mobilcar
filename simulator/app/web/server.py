@@ -17,10 +17,14 @@ Endpoints
 - `GET /video.mjpg`       live overlay, MJPEG
 - `WS  /ws`               client -> server: {"type": "joy", "wheel", "speed"}, {"type": "ping"},
                           any message may carry "cap" (0..100 %: the speed cap, also applied in a race),
-                          {"type": "cmd", "cmd": "kill|arm|manual|idle|race|record|stop_record"};
+                          {"type": "cmd", "cmd": "kill|arm|manual|idle|race|record|stop_record"},
+                          {"type": "view", "view": "lines|clean"} (the live video: overlay or camera only);
                           server -> client: status JSON at 10 Hz
 - `POST /api/<cmd>`       same commands over HTTP (kill, arm, manual, idle, race, record, stop_record)
 - `GET /api/status`, `GET /api/bundles`, `GET /api/bundle/<id>` (zip download)
+- `GET /api/latest_run`    the newest run folder in the output folder (outputs/ or `--races-dir`): its id and
+                           files (original.mp4, overlay.mp4, commands.csv, timing.csv, detection csv, ...)
+- `GET /api/latest_run/<file>`  download one of those files (only names from that listing)
 
 Laptop-local kill: in the server's console, press k, space or Enter (the phone -> laptop
 link can fail; the client watchdog also kills when the phone goes silent while driving
@@ -45,6 +49,9 @@ from app.pipeline import Pipeline
 from app.web.session import DriveSession, SessionConfig
 
 STATIC = Path(__file__).parent / "static"
+RUN_FILE_SUFFIXES = (".mp4", ".csv", ".json", ".txt", ".log", ".png")   # what a run folder may offer for download
+RUN_FILE_FIRST = ("original.mp4", "overlay.mp4", "commands.csv", "telemetry.csv", "timing.csv")
+REVERSE_MAX = 30       # CH2 units below 0x80 at full reverse (forward goes to +38): kept gentle on purpose
 COMMANDS = ("kill", "arm", "manual", "idle", "race", "record", "stop_record")
 
 
@@ -79,6 +86,30 @@ def parse_message(text: str | None) -> dict | None:
     return msg if isinstance(msg, dict) else None
 
 
+def latest_run(root: Path) -> dict | None:
+    """The newest run folder directly under `root` (main project `run_*` or web app `web_*`) that has
+    at least one downloadable file, as {"id", "files": [{"name", "size"}]}; None when there is none.
+    "Newest" = the most recent file change inside the folder, so a run still being written counts."""
+    best: tuple[float, Path, list[Path]] | None = None
+    try:
+        dirs = [d for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")]
+    except OSError:
+        return None
+    for d in dirs:
+        files = [p for p in d.iterdir()
+                 if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in RUN_FILE_SUFFIXES]
+        if not files:
+            continue
+        mtime = max(p.stat().st_mtime for p in files)
+        if best is None or mtime > best[0]:
+            best = (mtime, d, files)
+    if best is None:
+        return None
+    _, d, files = best
+    files.sort(key=lambda p: (RUN_FILE_FIRST.index(p.name) if p.name in RUN_FILE_FIRST else len(RUN_FILE_FIRST), p.name))
+    return {"id": d.name, "files": [{"name": p.name, "size": p.stat().st_size} for p in files]}
+
+
 def create_app(session: DriveSession) -> FastAPI:
     app = FastAPI(title="Amazing Race")
     app.state.session = session
@@ -108,6 +139,18 @@ def create_app(session: DriveSession) -> FastAPI:
         except FileNotFoundError:
             raise HTTPException(404, "no such bundle") from None
         return FileResponse(z, media_type="application/zip", filename=z.name)
+
+    @app.get("/api/latest_run")
+    def latest():
+        return latest_run(session.cfg.races_dir) or {"id": None, "files": []}
+
+    @app.get("/api/latest_run/{filename}")
+    def latest_file(filename: str):
+        run = latest_run(session.cfg.races_dir)
+        # only a name from the listing is served: no path ("..", "/") can get through
+        if run is None or filename not in {f["name"] for f in run["files"]}:
+            raise HTTPException(404, "no such file in the latest run")
+        return FileResponse(session.cfg.races_dir / run["id"] / filename, filename=f"{run['id']}_{filename}")
 
     @app.get("/video.mjpg")
     async def video():
@@ -150,6 +193,9 @@ def create_app(session: DriveSession) -> FastAPI:
                         session.joystick(float(msg.get("wheel", 50)), float(msg.get("speed", 0)))
                     except (TypeError, ValueError):
                         continue
+                elif kind == "view":
+                    session.heartbeat()
+                    session.set_view(str(msg.get("view", "")))
                 elif kind == "cmd" and msg.get("cmd") in COMMANDS:
                     session.heartbeat()
                     # off the event loop: a command can block (car lock, recorder queue) and a
@@ -179,6 +225,12 @@ def local_kill_thread(session: DriveSession) -> threading.Thread:
             while not session._stop.is_set():
                 if msvcrt.kbhit():
                     ch = msvcrt.getwch().lower()
+                    if ch == "\x03":                  # Ctrl+C: getwch swallows it, so pass it on to stop the server
+                        print("[Ctrl+C] stopping", flush=True)
+                        session.kill("Ctrl+C")
+                        import _thread
+                        _thread.interrupt_main()
+                        return
                     if ch in ("k", " ", "\r"):
                         print(f"[local kill] {session.kill('laptop key'):.1f} ms", flush=True)
                     elif ch == "a":
@@ -246,7 +298,10 @@ def build_session(source: str, *, track: str = "video", video: Path | None = Non
         from app.real.config import RealCarConfig
         from app.real.real_car import RealCar
 
-        car = RealCar(RealCarConfig.from_yaml(real_config) if real_config else None)
+        rcfg = RealCarConfig.from_yaml(real_config) if real_config else RealCarConfig.from_yaml()
+        if cfg is not None and cfg.allow_reverse and not rcfg.mapping.reverse_max:
+            rcfg = replace(rcfg, mapping=replace(rcfg.mapping, reverse_max=REVERSE_MAX))   # reverse is opt-in
+        car = RealCar(rcfg)
         cfg = replace(cfg or SessionConfig(), realtime=False)   # frames arrive in real time: never pace them
         return DriveSession(car, pipe, cfg, truth=car.stats)
     raise ValueError(source)
@@ -268,14 +323,26 @@ def main() -> None:
     ap.add_argument("--controller", choices=("pd", "pp"), default="pd")
     ap.add_argument("--config", type=Path, help="tuned controller file, e.g. app/control/config/tuned_real_comp.yaml")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--races-dir", type=Path, default=Path("races"),
+                    help="folder for recordings and for the download list (run_web.py in the project root uses outputs/)")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--no-client-watchdog", action="store_true",
                     help="do not kill when the phone goes silent (laptop-only use)")
+    ap.add_argument("--allow-reverse", action="store_true",
+                    help="real car only: S / Down key drives backwards in manual mode (off by default; the reverse "
+                         "byte is untested on the car)")
+    ap.add_argument("--no-race", action="store_true",
+                    help="turn the page's autonomous race off. Always off with --source real: its controller "
+                         "is not The Golden Demo (run 2026-12-21 15:55 drove the car at speed 27 off the "
+                         "board); the real car's autonomous run is go.py race")
     ap.add_argument("--race-client-watchdog", action="store_true",
                     help="a silent phone also kills a running race (default: manual driving only)")
     a = ap.parse_args()
-    cfg = SessionConfig(require_client=not a.no_client_watchdog, race_client_kill=a.race_client_watchdog)
+    if a.allow_reverse and a.source != "real":
+        ap.error("--allow-reverse only works with --source real (the simulator car cannot drive backwards)")
+    cfg = SessionConfig(require_client=not a.no_client_watchdog, race_client_kill=a.race_client_watchdog,
+                        races_dir=a.races_dir, allow_reverse=a.allow_reverse, race_enabled=not a.no_race and a.source != "real")
     session = build_session(a.source, track=a.track, video=a.video, controller=a.controller, seed=a.seed,
                             cfg=cfg, real_config=a.real_config, config=a.config).start()
     local_kill_thread(session)

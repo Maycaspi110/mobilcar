@@ -132,10 +132,23 @@ class LanePipeline:
                           result.obstacles)
 
 
+_SHOWN: set[str] = set()
+_VIEW = {"clean": False}      # live window: v switches between the overlay (lines, HUD) and the clean camera
+
+
 def _show(window: str, img: np.ndarray) -> bool:
-    """Show a frame; returns False if the user pressed q / ESC."""
+    """Show a frame; returns False if the user pressed q / ESC.
+    The first frame brings the window to the front (it used to open behind the editor / terminal)."""
     cv2.imshow(window, img)
+    if window not in _SHOWN:
+        _SHOWN.add(window)
+        try:
+            cv2.setWindowProperty(window, cv2.WND_PROP_TOPMOST, 1)
+        except cv2.error:                       # a backend without "topmost": the window still shows
+            pass
     key = cv2.waitKey(1) & 0xFF
+    if key in (ord("v"), ord("V")):
+        _VIEW["clean"] = not _VIEW["clean"]
     return key not in (ord("q"), 27)
 
 
@@ -327,7 +340,8 @@ def _say(msg: str) -> None:
 
 # SIGTSTP = Ctrl+Z: it used to suspend the run (car's commands stop, nothing saved);
 # now it stops and saves like Ctrl+C.
-_STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGHUP", "SIGTERM", "SIGTSTP")
+# SIGBREAK = Ctrl+Break on Windows: go.py's stop button sends it; it stops and saves like Ctrl+C.
+_STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGHUP", "SIGTERM", "SIGTSTP", "SIGBREAK")
                       if hasattr(signal, n))
 
 
@@ -429,8 +443,15 @@ def run_live(url: str, cfg: Config, out_base: str = "outputs", drive: bool = Fal
     # a closed Terminal window (SIGHUP) or kill (SIGTERM) stops the run like Ctrl+C:
     # the car gets Speed 0 and the run is saved
     saved_handlers = _set_handlers({s: _raise_interrupt for s in _STOP_SIGNALS if s != signal.SIGINT})
+    # `go.py stop` (from any terminal) leaves this file: the run stops and saves like q / Ctrl+C
+    stop_file = Path(out_base) / ".stop"
+    stop_file.unlink(missing_ok=True)                 # an old one must not stop this run
     try:
         while seconds is None or time.monotonic() - t_start < seconds:
+            if stop_file.exists():
+                stop_file.unlink(missing_ok=True)
+                _say("STOP from go.py stop.")
+                break
             latest, pending = reader.take()
             if latest is None:
                 time.sleep(0.002)
@@ -486,7 +507,8 @@ def run_live(url: str, cfg: Config, out_base: str = "outputs", drive: bool = Fal
                             rec.write_overlay(pipe.redraw(p_c, prev))
             keep_going = True
             if show:
-                shown = res.overlay
+                # v in the window: the clean camera (a copy: res.frame is the recorded original) or the overlay
+                shown = res.frame.copy() if _VIEW["clean"] else res.overlay
                 if mapped is not None and map_drive != 18:
                     phase = "LEARNING" if mapped.complete_laps == 0 else (
                         "MAP ASSIST" if mapped.assisted else "CAMERA")
@@ -500,7 +522,7 @@ def run_live(url: str, cfg: Config, out_base: str = "outputs", drive: bool = Fal
                     cv2.putText(shown, f"in {timing.fps_in():.0f} / proc {timing.fps_proc():.0f} fps  "
                                        f"lat {timing.last_total_ms():.0f} ms", (8, 16),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
-                keep_going = _show("mobilcar LIVE (q = quit)", shown)
+                keep_going = _show("mobilcar LIVE (q = quit, v = clean / lines)", shown)
             if timing:
                 arrived = reader.pop_arrival(idx)
                 for p_idx, _, _ in pending:     # forget the skipped ones (keeps the dict small)
