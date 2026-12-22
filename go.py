@@ -42,7 +42,10 @@ CAR_IP = "172.16.11.1"
 GOLDEN = ["tools/pink30/drive.py", "--drive", "--no-map", "--config", "config/universal_pink_anchor.json",
           "--start-max-speed", "20.5", "--start-cap-s", "25", "--max-speed", "22.0", "--label", "THE GOLDEN DEMO"]
 FIXES = {1: "config/universal_pink_far.json", 2: "config/universal_pink_corner.json",
-         3: "config/universal_pink_kp30.json", 4: "config/universal_pink_rightlock.json"}   # go.py race --fix N
+         3: "config/universal_pink_kp30.json", 4: "config/universal_pink_rightlock.json",
+         5: "config/universal_pink_quick.json", 6: "config/universal_pink_brake.json",
+         7: "config/universal_pink_steady7.json", 8: "config/universal_pink_steady8.json",
+         9: "config/universal_pink_steady9.json"}   # go.py race --fix N
 QUIET = False
 
 
@@ -300,13 +303,22 @@ def main() -> None:
     ap.add_argument("--car-wifi", help="the car's Wi-Fi name (default: the saved WL_FPV_CAR_... one)")
     ap.add_argument("--stay", action="store_true", help="stay on the car's Wi-Fi at the end")
     ap.add_argument("--quiet", action="store_true", help="no window, terminal messages only")
-    ap.add_argument("--fix", type=int, choices=(1, 2, 3, 4),
+    ap.add_argument("--fix", type=int, choices=(1, 2, 3, 4, 5, 6, 7, 8, 9),
                     help="race: a try at the drift after the left U (1 = far point follows the bend, "
                          "config/universal_pink_far.json; 2 = that + an earlier turn, config/universal_pink_corner.json; "
                          "3 = 2 + a stronger pull back to the centre, config/universal_pink_kp30.json; "
-                         "4 = 2 + the full right steering range, config/universal_pink_rightlock.json)")
+                         "4 = 2 + the full right steering range, config/universal_pink_rightlock.json; "
+                         "5 = back on the line sooner after a blind full-lock hold, config/universal_pink_quick.json; "
+                         "6 = 2 + 5 + slower in bends, faster on straights (use with --speed 24), config/universal_pink_brake.json; "
+                         "7 = 5 + the delay model at 0.30 s, best in the simulator calibrated to this car, config/universal_pink_steady7.json; "
+                         "8 = 7 + a steering trim for this car's right pull (straight at Wheel ~43), "
+                         "config/universal_pink_steady8.json; "
+                         "9 = 8 + no steering against a sharp turn the dashes show ahead, config/universal_pink_steady9.json)")
     ap.add_argument("--lock", action="store_true",
                     help="test: only the right-steering check (is there more range than full right today?)")
+    ap.add_argument("--simple", action="store_true",
+                    help="race: the simple drive (src/mobilcar/simple_drive.py, config/universal_pink_simple.json): "
+                         "the wheel follows the lane it sees, pulls back to the middle, no blind full-lock holds")
     ap.add_argument("--speed", type=float,
                     help="race on the pink board: the top speed after the slow start (The Golden Demo: 22). "
                          "For trying more laps a minute: go up in small steps (23, 24 ...) and watch the turns")
@@ -370,6 +382,9 @@ def main() -> None:
             if a.fix:
                 race[race.index("--config") + 1] = FIXES[a.fix]
                 race[race.index("--label") + 1] += f" - FIX {a.fix}"
+            if a.simple:
+                race[race.index("--config") + 1] = "config/universal_pink_simple.json"
+                race[race.index("--label") + 1] += " - SIMPLE"
             if a.board in ("any", "white"):
                 race += ["--board", "any"]
                 race[race.index("--label") + 1] += " - ANY BOARD"
@@ -380,13 +395,15 @@ def main() -> None:
                 out = subprocess.run([PY, "tools/run_report.py", str(after)], cwd=ROOT,
                                      capture_output=True, text=True).stdout
                 print(out)
-                laps = re.search(r"about ([\d.]+) laps a minute", out)
+                laps = re.search(r"Pace if it had stayed in the lane: ([\d.]+) laps a minute", out)
                 slow = "SLOW" in out
                 msg = []
-                if laps:
-                    msg.append(f"בערך {laps.group(1)} סיבובים בדקה.")
                 n = re.search(r"Trouble moments \((\d+)\)", out)
                 msg.append(f"{n.group(1)} רגעים בעייתיים (יציאה מהלוח או איבוד קו)." if n else "אין רגעים בעייתיים.")
+                if laps:   # a pace, not a lap count: laps with an exit do not count
+                    msg.append(f"קצב אפשרי אם לא היה יוצא: {laps.group(1)} סיבובים בדקה. "
+                               "זה לא מספר הסיבובים שנספרים: סיבוב עם יציאה מהנתיב לא נחשב. "
+                               "כמה סיבובים נקיים היו רואים רק בצילום מלמעלה.")
                 dips = [int(m) for m in re.findall(r"turning RIGHT, board seen as little as (\d+) %", out)]
                 if dips:                                   # the drift at the corner: higher = stayed on the board
                     msg.append(f"ציון סטייה בפינה: {round(sum(dips) / len(dips))} מתוך 100 (גבוה = סטה פחות).")

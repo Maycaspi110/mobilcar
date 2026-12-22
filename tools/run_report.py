@@ -231,7 +231,11 @@ def main() -> None:
         lap = lap_estimate(ms)
         if lap:
             say(f"\nThey repeat about every {lap:.1f} s: most likely the SAME turn fails on every lap, and "
-                f"{lap:.1f} s is about one lap -> about {60 / lap:.1f} laps a minute.")
+                f"{lap:.1f} s is about one lap.")
+            # Not a lap count: a lap with an exit does not count, and the car's camera alone cannot tell
+            # how many laps stayed in the lane (2026-12-22: the user saw "5 laps" with exits on every lap).
+            say(f"Pace if it had stayed in the lane: {60 / lap:.1f} laps a minute. This is NOT the number of laps "
+                f"done: the car left the lane or lost the line {len(ms)} times, and a lap with an exit does not count.")
             say("Fix that one turn first; it is where the time and the exits go.")
 
     if a.overhead:

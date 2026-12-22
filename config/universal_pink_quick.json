@@ -1,0 +1,95 @@
+{
+  "_comment": "universal_pink_anchor (The Golden Demo) + a quicker way back from a blind hold: asg.edge_track trust_frames 1 (was 3) and conf_trust 0.35 (was 0.5). On the friend's board (run 2026-12-21 21:47) the car was on the board but held the wheel at full lock for up to 2 s (HOLD 39 % of on-board frames) while the detector already saw the lane again; offline replay: HOLD 39 -> 24.5 %, own board (21:43) 32 -> 23 %. go.py race --fix 5",
+  "_demo17": {
+    "mirror_guard": {
+      "_comment": "see src/mobilcar/demo17.py",
+      "enabled": true,
+      "pre_ef": 1.0,
+      "jump": 2.0,
+      "max_s": 2.0,
+      "wheel_right": 100.0,
+      "wheel_left": 0.0,
+      "cs_s": 0.4,
+      "cs_ef": 0.6,
+      "cs_votes": 2,
+      "cs_d": 25.0,
+      "cs_max_s": 2.0,
+      "cs_pre_s": 0.3,
+      "cs_pre_d": 35.0,
+      "cs_pre_ef": 1.2,
+      "cs_need_turn": true,
+      "cs_blip_n": 2,
+      "gate_hold_s": 0.2,
+      "gate_ef": 1.2,
+      "gate_n": 3,
+      "gate_count_s": 0.4,
+      "gate_run_max_s": 2.5,
+      "gate_window_s": 0.8,
+      "wb_rate": 0.05,
+      "wb_ratio_max": 1.6,
+      "wb_v_lo": 0.5,
+      "wb_v_hi": 1.6,
+      "cs_anchor_z": 0.13,
+      "cs_anchor_x": 0.05,
+      "ac_z": 0.13,
+      "ac_x": 0.05,
+      "ac_allow": 5.0,
+      "ac_e_max": 0.5,
+      "ac_ef": 0.8
+    }
+  },
+  "asg": {
+    "enabled": true,
+    "config": "vendor/asg4/app/control/config/tuned_real_comp_crawl_s14z.yaml",
+    "pd": {
+      "inside_cap": 0.0,
+      "k_inside": 6.0,
+      "inside_max_share": 0.0,
+      "v_min": 20.0,
+      "hold_v_floor": 20.0,
+      "lock_v_floor": 20.0
+    },
+    "lock_guard_s": 4.5,
+    "lock_guard_gap_s": 0.3,
+    "hold_flip_s": 0.3,
+    "curve": {
+      "enabled": true,
+      "vet": false,
+      "fill": false,
+      "prefer_chain": false,
+      "relock": false,
+      "far_override": false,
+      "turn_clamp": false
+    },
+    "sharp_k": 2.0,
+    "sharp_lock": false,
+    "sharp_speed": 16.0,
+    "sharp_view": 0.25,
+    "view": "wb",
+    "edge_track": {
+      "trust_frames": 1,
+      "conf_trust": 0.35
+    }
+  },
+  "car": {
+    "command_map": "asg4",
+    "asg_throttle_deadzone": 16
+  },
+  "stream": {
+    "source": "udp",
+    "udp_fallback_rtsp": true,
+    "rtsp_latency_s": 0.35,
+    "low_delay": true,
+    "validate_frames": true,
+    "frozen_check": true
+  },
+  "live": {
+    "lean": true
+  },
+  "timing": {
+    "enabled": true,
+    "csv": true,
+    "console_every_s": 2.0,
+    "overlay": true
+  }
+}

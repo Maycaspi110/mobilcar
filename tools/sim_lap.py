@@ -21,6 +21,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -316,6 +317,15 @@ def run_one(cfg_path, seed, seconds, latency, speed_scale, start, out, video=Fal
                             break
         if asg:                                  # ASG4 units = the sim's units
             wheel, speed = cmd.wheel, cmd.speed
+            cap = float(os.environ.get("SIM_MAX_SPEED", "0") or 0)   # = drive.py --max-speed (go.py race: 22)
+            if cap > 0.0 and speed > cap:
+                speed = cap
+                pipe._set_history(t, speed=speed)
+            # The car's own steering pull (env SIM_PULL, wheel %: + = it turns right at 50; her car 2026-12-22:
+            # straight at ~43, so +7) and the config's byte trim (car.asg_steer_trim) as wheel %.
+            tr = float(cfg.car.asg_steer_trim)
+            tr_w = 50.0 * tr / (cfg.car.asg_steer_left_max if tr < 0 else cfg.car.asg_steer_right_max) if tr else 0.0
+            wheel = wheel + float(os.environ.get("SIM_PULL", "0") or 0) + tr_w
         else:
             wheel, speed = mobilcar_control(cfg, car, mapping, cmd.wheel, cmd.speed)
         sim.set_control(wheel, speed)
@@ -437,6 +447,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=40.0)
     ap.add_argument("--latency", type=float, default=REAL_LATENCY_S)
     ap.add_argument("--speed-scale", type=float, default=REAL_SPEED_SCALE)
+    ap.add_argument("--max-speed", type=float, default=0.0, help="speed cap as drive.py --max-speed (0 = none)")
     ap.add_argument("--start", type=float, default=0.0)
     ap.add_argument("--out", type=Path, default=ROOT / "outputs/sim_lap")
     ap.add_argument("--video", action="store_true")
@@ -449,6 +460,8 @@ def main():
     ap.add_argument("--oracle", nargs="?", const="full", default="", help="true centre line instead of the detector ('trunc': cut to the detector's length)")
     ap.add_argument("--set", action="append", default=[], help="section.key=value config override")
     a = ap.parse_args()
+    if a.max_speed > 0.0:
+        os.environ["SIM_MAX_SPEED"] = str(a.max_speed)
     a.out.mkdir(parents=True, exist_ok=True)
     results = []
     for seed in a.seeds:

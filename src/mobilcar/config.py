@@ -619,6 +619,7 @@ class AsgConfig:
     pd: dict = field(default_factory=dict)          # PDImageConfig overrides (e.g. v_max, v_min)
     edge_track: dict = field(default_factory=dict)  # EdgeTrackConfig overrides
     detector: dict = field(default_factory=dict)    # DetectorConfig overrides
+    simple: dict = field(default_factory=dict)      # simple_drive.SimpleConfig (go.py race --simple); off if empty
     # Surface (2026-12-13, tools/surface_trials.py): what the detector is shown. The overlay and the visual gyro keep
     # the real picture. "" = the camera picture (bit for bit as before).
     #   "invert": 255 - BGR. A black road with white / yellow / orange lines then reads as the white paper board with

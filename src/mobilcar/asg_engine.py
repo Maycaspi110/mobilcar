@@ -591,6 +591,9 @@ class AsgPipeline:
         self._sharp_other = 0
         self.sharp_last: tuple | None = None # (turn deg, radius m, start m) of the last frame's bend, for the log
         self.balance = BoardBalance(cfg.asg.wb_frames) if cfg.asg.view == "wb" else None   # surface: pink board
+        from mobilcar.simple_drive import SimpleConfig, SimpleDrive
+        scfg = SimpleConfig.from_dict(cfg.asg.simple)
+        self.simple = SimpleDrive(scfg) if scfg.enabled else None   # go.py race --simple (simple_drive.py)
 
     # ---- delay model ----
     def latency_s(self) -> float | None:
@@ -660,6 +663,14 @@ class AsgPipeline:
                                    e_near=float(r.cmd.e_near))
         wheel = self.x_guard(wheel, t, cr, speed > 0.0)
         wheel, speed = self.sharp_turn(wheel, speed, cr, t, mode == "hold")
+        if self.simple is not None:
+            pose = None
+            h = getattr(self.inner.selector, "history", None)
+            if h is not None and self.simple.c.latency:
+                pr = h.predict(t, 1.0)
+                pose = (pr.y, pr.x, pr.theta)
+            wheel, speed = self.simple.step(t, cr, wheel, speed, tracked, pose)
+            self._set_history(t, wheel=wheel, speed=speed)    # the delay model replays what is sent
         self._last_wheel, self._last_hold = wheel, mode == "hold"
         if s is None or speed <= 0.0:
             state = "LOST"
@@ -673,6 +684,7 @@ class AsgPipeline:
         src += ("/lock" if self.u_lock else "") + ("/in" if self.u_inside else "") + ("/post" if self.u_post else "")
         src += ("/stall" if self.u_stalled else "") + ("/xg" if self.x_active else "")
         src += ("/sharpR" if self.sharp_side > 0 else "/sharpL" if self.sharp_side < 0 else "")
+        src += (f"/simple:{self.simple.cue}" if self.simple is not None else "")
         src += ("/cap" if self.u_capped else "") + (f"/r{self.u_rot:.0f}" if self.u_lock and self.cfg.asg.u_gyro_deg > 0.0 else "")
         cmd = AsgCommand(wheel, speed, state, float(r.cmd.e_near), float(r.cmd.e_far), outside=self.outside.o,
                          pd_wheel=pd_wheel)

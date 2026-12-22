@@ -279,12 +279,13 @@ def micro_min_radius(seed: int) -> float:
 # so the median lane is 0.05 m. Its tightest bends (P tip, corners, hairpins) have centre-line radii
 # of ~3-6 cm, far below R_min (0.13 m); the top-left corner was outside the photo (bridged).
 TRACKS_DIR = Path(__file__).resolve().parent / "tracks"
-TRACED = ("x_friend", "x_home", "x_home_rev", "pink_a", "pink_b")
+TRACED = ("x_friend", "x_home", "x_home_rev", "pink_a", "pink_b", "x_friend2")
 # mobilcar 2026-12-13 (tools/trace_pink_board.py): x_home_rev = x_home driven clockwise; pink_a / pink_b = the pink
 # board (70 x 100 cm photo, scale from the board width) driven counter-clockwise (route A) / clockwise (route B).
 # x_home (S14r): the operator's home board (races/s14q4_phone_a.mp4, trace_track --board home), 70 x 100 cm.
 # Its geometry is a measurement, so it keeps its own size and lane widths whatever lane the car draws.
-FIXED_SCALE = ("x_home", "x_home_rev", "pink_a", "pink_b")
+FIXED_SCALE = ("x_home", "x_home_rev", "pink_a", "pink_b", "x_friend2")
+# x_friend2 (mobilcar 2026-12-22): the user's friend's board, 70 x 100 cm, from the friend's car path in her video.
 # named places, metres along the centre line (start line on the left straight = 0, counter-clockwise)
 SPOTS = {"x_home": (("bottom-left corner", 0.30, 0.65), ("bottom-right corner", 0.80, 1.05), ("S entry", 1.05, 1.40),
                     ("S right U", 1.40, 1.86), ("S exit", 1.86, 2.10), ("corner after S", 2.10, 2.55),

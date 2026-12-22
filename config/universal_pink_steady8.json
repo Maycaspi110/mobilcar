@@ -1,0 +1,97 @@
+{
+  "_comment": "Fix 8 (go.py race --fix 8): fix 7 + car.asg_steer_trim -9 (steering byte). The user's car pulls right: on 4 runs (2026-12-21 22:12, 22:19, 23:00, 2026-12-22 18:08) the camera stops turning at Wheel ~42-44, not 50 (image shift vs the wheel sent 0.2 s before). So on straights ASG4 held ~40 and the car rode ~2 cm right of the dashes; at the top-left right corner (run 18:08, 6.0-6.4 s) the turn clamp's 45 was really 'straight' and full right came ~0.3 s late. -9 bytes = ~7 Wheel % to the left (left max 64). Simulator (tools/sim_lap.py --latency 0.2 --speed-scale 1.8 --max-speed 22, env SIM_PULL=7 = this car's pull; pink_a, pink_b, x_friend2, 3 seeds x 40 s): fix 7 84 exits, + trim -6 68, + trim -9 62 (a car with no pull: 63). Re-measure if the car is changed or re-trimmed.",
+  "_demo17": {
+    "mirror_guard": {
+      "_comment": "see src/mobilcar/demo17.py",
+      "enabled": true,
+      "pre_ef": 1.0,
+      "jump": 2.0,
+      "max_s": 2.0,
+      "wheel_right": 100.0,
+      "wheel_left": 0.0,
+      "cs_s": 0.4,
+      "cs_ef": 0.6,
+      "cs_votes": 2,
+      "cs_d": 25.0,
+      "cs_max_s": 2.0,
+      "cs_pre_s": 0.3,
+      "cs_pre_d": 35.0,
+      "cs_pre_ef": 1.2,
+      "cs_need_turn": true,
+      "cs_blip_n": 2,
+      "gate_hold_s": 0.2,
+      "gate_ef": 1.2,
+      "gate_n": 3,
+      "gate_count_s": 0.4,
+      "gate_run_max_s": 2.5,
+      "gate_window_s": 0.8,
+      "wb_rate": 0.05,
+      "wb_ratio_max": 1.6,
+      "wb_v_lo": 0.5,
+      "wb_v_hi": 1.6,
+      "cs_anchor_z": 0.13,
+      "cs_anchor_x": 0.05,
+      "ac_z": 0.13,
+      "ac_x": 0.05,
+      "ac_allow": 5.0,
+      "ac_e_max": 0.5,
+      "ac_ef": 0.8
+    }
+  },
+  "asg": {
+    "enabled": true,
+    "config": "vendor/asg4/app/control/config/tuned_real_comp_crawl_s14z.yaml",
+    "pd": {
+      "inside_cap": 0.0,
+      "k_inside": 6.0,
+      "inside_max_share": 0.0,
+      "v_min": 20.0,
+      "hold_v_floor": 20.0,
+      "lock_v_floor": 20.0
+    },
+    "lock_guard_s": 4.5,
+    "lock_guard_gap_s": 0.3,
+    "hold_flip_s": 0.3,
+    "curve": {
+      "enabled": true,
+      "vet": false,
+      "fill": false,
+      "prefer_chain": false,
+      "relock": false,
+      "far_override": false,
+      "turn_clamp": false
+    },
+    "sharp_k": 2.0,
+    "sharp_lock": false,
+    "sharp_speed": 16.0,
+    "sharp_view": 0.25,
+    "view": "wb",
+    "latency_s": 0.3,
+    "edge_track": {
+      "trust_frames": 1,
+      "conf_trust": 0.35
+    }
+  },
+  "car": {
+    "command_map": "asg4",
+    "asg_throttle_deadzone": 16,
+    "asg_steer_trim": -9
+  },
+  "stream": {
+    "source": "udp",
+    "udp_fallback_rtsp": true,
+    "rtsp_latency_s": 0.35,
+    "low_delay": true,
+    "validate_frames": true,
+    "frozen_check": true
+  },
+  "live": {
+    "lean": true
+  },
+  "timing": {
+    "enabled": true,
+    "csv": true,
+    "console_every_s": 2.0,
+    "overlay": true
+  }
+}

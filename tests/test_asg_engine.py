@@ -413,7 +413,7 @@ ACTIVE_CONFIGS = ("default", "sim_mini_monaco", "real_car_slow", "real_car_slow_
                   "universal_pink_leftbudget", "universal_pink_turnbudget", "universal_pink_steady", "universal_pink_blip",
                   "universal_pink_anchor", "universal_pink_anchor_smooth", "universal_pink_prejump",
                   "universal_pink_corner", "universal_pink_far", "universal_pink_kp30",
-                  "universal_pink_rightlock")   # go.py race --fix 2 / 1 / 3 / 4 (2026-12-21)
+                  "universal_pink_rightlock", "universal_pink_quick", "universal_pink_brake", "universal_pink_simple", "universal_pink_steady7", "universal_pink_steady8", "universal_pink_steady9")   # go.py race --fix 2 / 1 / 3 / 4 / 5 / 6 / 7 / 8 / 9, --simple (2026-12-21)
 
 
 def test_config_folder_holds_only_the_active_configs():

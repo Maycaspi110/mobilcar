@@ -1,0 +1,96 @@
+{
+  "_comment": "Fix 7 (go.py race --fix 7): The Golden Demo + fix 5 (back on the line after 1 good frame: asg.edge_track trust_frames 1, conf_trust 0.35) + the delay model's latency 0.30 s (asg.latency_s; the yaml's 0.18). Chosen in the simulator calibrated to the user's car on 2026-12-22 (tools/sim_lap.py --latency 0.2 --speed-scale 1.8 --max-speed 22: command -> camera turn measured 0.20 s on 5 runs; lap 12 s on pink_a / pink_b as on the real pink board) on pink_a, pink_b and x_friend2 (the friend's board from her video): lane exits 59 -> 42 (2 seeds x 3 boards x 40 s), lap 12.2 -> 11.4 s. Tried and worse there: the outside line (asg.outside_max 0.3-0.8), stronger kp / kd, the simple drive, lower / higher speed caps.",
+  "_demo17": {
+    "mirror_guard": {
+      "_comment": "see src/mobilcar/demo17.py",
+      "enabled": true,
+      "pre_ef": 1.0,
+      "jump": 2.0,
+      "max_s": 2.0,
+      "wheel_right": 100.0,
+      "wheel_left": 0.0,
+      "cs_s": 0.4,
+      "cs_ef": 0.6,
+      "cs_votes": 2,
+      "cs_d": 25.0,
+      "cs_max_s": 2.0,
+      "cs_pre_s": 0.3,
+      "cs_pre_d": 35.0,
+      "cs_pre_ef": 1.2,
+      "cs_need_turn": true,
+      "cs_blip_n": 2,
+      "gate_hold_s": 0.2,
+      "gate_ef": 1.2,
+      "gate_n": 3,
+      "gate_count_s": 0.4,
+      "gate_run_max_s": 2.5,
+      "gate_window_s": 0.8,
+      "wb_rate": 0.05,
+      "wb_ratio_max": 1.6,
+      "wb_v_lo": 0.5,
+      "wb_v_hi": 1.6,
+      "cs_anchor_z": 0.13,
+      "cs_anchor_x": 0.05,
+      "ac_z": 0.13,
+      "ac_x": 0.05,
+      "ac_allow": 5.0,
+      "ac_e_max": 0.5,
+      "ac_ef": 0.8
+    }
+  },
+  "asg": {
+    "enabled": true,
+    "config": "vendor/asg4/app/control/config/tuned_real_comp_crawl_s14z.yaml",
+    "pd": {
+      "inside_cap": 0.0,
+      "k_inside": 6.0,
+      "inside_max_share": 0.0,
+      "v_min": 20.0,
+      "hold_v_floor": 20.0,
+      "lock_v_floor": 20.0
+    },
+    "lock_guard_s": 4.5,
+    "lock_guard_gap_s": 0.3,
+    "hold_flip_s": 0.3,
+    "curve": {
+      "enabled": true,
+      "vet": false,
+      "fill": false,
+      "prefer_chain": false,
+      "relock": false,
+      "far_override": false,
+      "turn_clamp": false
+    },
+    "sharp_k": 2.0,
+    "sharp_lock": false,
+    "sharp_speed": 16.0,
+    "sharp_view": 0.25,
+    "view": "wb",
+    "latency_s": 0.3,
+    "edge_track": {
+      "trust_frames": 1,
+      "conf_trust": 0.35
+    }
+  },
+  "car": {
+    "command_map": "asg4",
+    "asg_throttle_deadzone": 16
+  },
+  "stream": {
+    "source": "udp",
+    "udp_fallback_rtsp": true,
+    "rtsp_latency_s": 0.35,
+    "low_delay": true,
+    "validate_frames": true,
+    "frozen_check": true
+  },
+  "live": {
+    "lean": true
+  },
+  "timing": {
+    "enabled": true,
+    "csv": true,
+    "console_every_s": 2.0,
+    "overlay": true
+  }
+}

@@ -18,6 +18,8 @@ outputs/
 !docs/media/sim_warren_lap.mp4
 # exception: the extra, live track mapping in the simulator
 !extras/live_track_mapping/live_mapping_simulator.mp4
+# exception: the fix 9 run seen from above (2026-12-22 19:22, outputs/run_20261222_192204)
+!docs/media/fix9_overhead_20261222.mp4
 
 # Donkey Car Simulator binary (download it yourself, see docs/SIMULATOR.md)
 /sim

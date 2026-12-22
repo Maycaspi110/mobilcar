@@ -1,0 +1,101 @@
+{
+  "_comment": "Simple drive (go.py race --simple, src/mobilcar/simple_drive.py): The Golden Demo's camera, pink enhancer and lane finding, but the wheel follows the curve lane's centre path (pure pursuit, smoothed, no blind full-lock holds) and the speed is v_straight on a straight down to v_bend at full lock, like the friend's car in her video (2026-12-21 21.41.53). Values from a simulator grid (tools/sim_lap.py, x_home / pink_a / x_friend, latency 0.53 s, 2026-12-21): look 0.18 m, gain 2, smoothing 0.5 (without it the replay of 22:19 swung lock to lock 44 times a minute), no delay replay, centre pull 40 %/lane width: x_home 1 exit (The Golden Demo 0), pink_a 7 (Golden 7), x_friend 5 (Golden 3). Replay of the real run 22:19 on the friend's board: full lock 6 % of on-board frames (Golden ~50 %).",
+  "_demo17": {
+    "mirror_guard": {
+      "_comment": "see src/mobilcar/demo17.py",
+      "enabled": true,
+      "pre_ef": 1.0,
+      "jump": 2.0,
+      "max_s": 2.0,
+      "wheel_right": 100.0,
+      "wheel_left": 0.0,
+      "cs_s": 0.4,
+      "cs_ef": 0.6,
+      "cs_votes": 2,
+      "cs_d": 25.0,
+      "cs_max_s": 2.0,
+      "cs_pre_s": 0.3,
+      "cs_pre_d": 35.0,
+      "cs_pre_ef": 1.2,
+      "cs_need_turn": true,
+      "cs_blip_n": 2,
+      "gate_hold_s": 0.2,
+      "gate_ef": 1.2,
+      "gate_n": 3,
+      "gate_count_s": 0.4,
+      "gate_run_max_s": 2.5,
+      "gate_window_s": 0.8,
+      "wb_rate": 0.05,
+      "wb_ratio_max": 1.6,
+      "wb_v_lo": 0.5,
+      "wb_v_hi": 1.6,
+      "cs_anchor_z": 0.13,
+      "cs_anchor_x": 0.05,
+      "ac_z": 0.13,
+      "ac_x": 0.05,
+      "ac_allow": 5.0,
+      "ac_e_max": 0.5,
+      "ac_ef": 0.8
+    }
+  },
+  "asg": {
+    "enabled": true,
+    "config": "vendor/asg4/app/control/config/tuned_real_comp_crawl_s14z.yaml",
+    "pd": {
+      "inside_cap": 0.0,
+      "k_inside": 6.0,
+      "inside_max_share": 0.0,
+      "v_min": 20.0,
+      "hold_v_floor": 20.0,
+      "lock_v_floor": 20.0
+    },
+    "lock_guard_s": 4.5,
+    "lock_guard_gap_s": 0.3,
+    "hold_flip_s": 0.3,
+    "curve": {
+      "enabled": true,
+      "vet": false,
+      "fill": false,
+      "prefer_chain": false,
+      "relock": false,
+      "far_override": false,
+      "turn_clamp": false
+    },
+    "sharp_k": 2.0,
+    "sharp_lock": false,
+    "sharp_speed": 16.0,
+    "sharp_view": 0.25,
+    "view": "wb",
+    "simple": {
+      "enabled": true,
+      "look_m": 0.18,
+      "gain": 2.0,
+      "smooth": 0.5,
+      "latency": false,
+      "k_center": 40.0,
+      "v_straight": 22.0,
+      "v_bend": 17.0
+    }
+  },
+  "car": {
+    "command_map": "asg4",
+    "asg_throttle_deadzone": 16
+  },
+  "stream": {
+    "source": "udp",
+    "udp_fallback_rtsp": true,
+    "rtsp_latency_s": 0.35,
+    "low_delay": true,
+    "validate_frames": true,
+    "frozen_check": true
+  },
+  "live": {
+    "lean": true
+  },
+  "timing": {
+    "enabled": true,
+    "csv": true,
+    "console_every_s": 2.0,
+    "overlay": true
+  }
+}
