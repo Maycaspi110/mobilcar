@@ -1,8 +1,9 @@
 r"""ONE command for the real car. It joins the car's Wi-Fi by itself, shows the car's camera live, and goes back.
 
     .venv\Scripts\python go.py          live camera in the browser + manual driving (arrows / W A S D, S = reverse)
-    .venv\Scripts\python go.py race     autonomous run (The Golden Demo); its live camera window opens on top,
-                                        and at the end the computer tells you how the run went
+    .venv\Scripts\python go.py race     autonomous run (Steady Drive, config/steady_drive.json); its live camera
+                                        window opens on top, and at the end the computer tells you how the run went
+    .venv\Scripts\python go.py race --golden     the same with The Golden Demo (the result handed in)
     .venv\Scripts\python go.py race any     the same on a light board of ANY colour with dark lines
                                         (white + black, white + blue, pink ...)
     .venv\Scripts\python go.py test     mini car test (wheels, a tiny push), step by step in boxes on the screen
@@ -41,6 +42,9 @@ PY = sys.executable
 CAR_IP = "172.16.11.1"
 GOLDEN = ["tools/pink30/drive.py", "--drive", "--no-map", "--config", "config/universal_pink_anchor.json",
           "--start-max-speed", "20.5", "--start-cap-s", "25", "--max-speed", "22.0", "--label", "THE GOLDEN DEMO"]
+# the main autonomous run (go.py race), chosen 2026-12-23: The Golden Demo's command with fix 10's settings
+MAIN = [x if x != "config/universal_pink_anchor.json" else "config/steady_drive.json" for x in GOLDEN]
+MAIN[MAIN.index("--label") + 1] = "STEADY DRIVE"
 FIXES = {1: "config/universal_pink_far.json", 2: "config/universal_pink_corner.json",
          3: "config/universal_pink_kp30.json", 4: "config/universal_pink_rightlock.json",
          5: "config/universal_pink_quick.json", 6: "config/universal_pink_brake.json",
@@ -316,6 +320,9 @@ def main() -> None:
                          "config/universal_pink_steady8.json; "
                          "9 = 8 + no steering against a sharp turn the dashes show ahead, config/universal_pink_steady9.json; "
                          "10 = 9 + slower at full lock and before sharp turns, config/universal_pink_steady10.json)")
+    ap.add_argument("--golden", action="store_true",
+                    help="race: The Golden Demo (config/universal_pink_anchor.json), the result handed in; "
+                         "without it: Steady Drive (config/steady_drive.json)")
     ap.add_argument("--lock", action="store_true",
                     help="test: only the right-steering check (is there more range than full right today?)")
     ap.add_argument("--simple", action="store_true",
@@ -375,12 +382,13 @@ def main() -> None:
                 return
             speak("נוסעת! חלון המצלמה נפתח עוד רגע.\n"
                   "V = קווים / צילום נקי.   עצירה: Q, או הכפתור האדום כאן.")
-            race = list(GOLDEN)
+            race = list(GOLDEN if (a.golden or a.fix or a.simple) else MAIN)
             if a.speed is not None:                        # the top speed
                 race[race.index("--max-speed") + 1] = f"{a.speed:g}"
                 # the slow start (first 25 s) rises with it, 1.5 below as in The Golden Demo (20.5 / 22)
                 race[race.index("--start-max-speed") + 1] = f"{a.speed - 1.5:g}"
-                race[race.index("--label") + 1] = f"GOLDEN DEMO, SPEED {a.speed:g}"
+                lab = race.index("--label") + 1
+                race[lab] = ("GOLDEN DEMO" if race[lab] == "THE GOLDEN DEMO" else race[lab]) + f", SPEED {a.speed:g}"
             if a.fix:
                 race[race.index("--config") + 1] = FIXES[a.fix]
                 race[race.index("--label") + 1] += f" - FIX {a.fix}"

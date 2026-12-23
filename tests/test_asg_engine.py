@@ -413,7 +413,7 @@ ACTIVE_CONFIGS = ("default", "sim_mini_monaco", "real_car_slow", "real_car_slow_
                   "universal_pink_leftbudget", "universal_pink_turnbudget", "universal_pink_steady", "universal_pink_blip",
                   "universal_pink_anchor", "universal_pink_anchor_smooth", "universal_pink_prejump",
                   "universal_pink_corner", "universal_pink_far", "universal_pink_kp30",
-                  "universal_pink_rightlock", "universal_pink_quick", "universal_pink_brake", "universal_pink_simple", "universal_pink_steady7", "universal_pink_steady8", "universal_pink_steady9", "universal_pink_steady10")   # go.py race --fix 2 / 1 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10, --simple (2026-12-21)
+                  "universal_pink_rightlock", "universal_pink_quick", "universal_pink_brake", "universal_pink_simple", "universal_pink_steady7", "universal_pink_steady8", "universal_pink_steady9", "universal_pink_steady10", "steady_drive")   # go.py race (steady_drive, 2026-12-23), --fix 2 / 1 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10, --simple (2026-12-21)
 
 
 def test_config_folder_holds_only_the_active_configs():
@@ -1107,3 +1107,18 @@ def test_hold_flip_lock_holds_full_lock_on_the_tracked_side():
         p.inner = type("I", (), {"selector": None})()
         p.hold_flip(88.0, 1.00, "pass", True, 2.5)          # tracked: right turn, wheel 88
         assert p.hold_flip(5.0, 1.10, "hold", False, -5.0) == want
+
+
+def test_steady_drive_is_fix_10_and_the_default_race():
+    """go.py race (Steady Drive, chosen 2026-12-23) = fix 10's settings; --golden keeps The Golden Demo."""
+    import importlib.util
+    a = _strip(json.loads((ROOT / "config" / "steady_drive.json").read_text(encoding="utf-8")))
+    b = _strip(json.loads((ROOT / "config" / "universal_pink_steady10.json").read_text(encoding="utf-8")))
+    assert a == b
+    spec = importlib.util.spec_from_file_location("go_main", ROOT / "go.py")
+    go = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(go)
+    assert go.MAIN[go.MAIN.index("--config") + 1] == "config/steady_drive.json"
+    assert go.MAIN[go.MAIN.index("--label") + 1] == "STEADY DRIVE"
+    assert [x for x in go.MAIN if x not in ("config/steady_drive.json", "STEADY DRIVE")] == \
+           [x for x in go.GOLDEN if x not in ("config/universal_pink_anchor.json", "THE GOLDEN DEMO")]
