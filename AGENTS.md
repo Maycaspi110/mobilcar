@@ -35,7 +35,7 @@ pytest collects only `tests/` (see `pytest.ini`). One test, `tests/test_lap_cont
 ## Rules for changes
 - Do not delete or move earlier versions, archives or backups.
 - Do not commit the class-list spreadsheet (`.xlsx` is ignored by git) or any secret.
-- Run outputs and videos go to `outputs/` and are not committed (`*.mp4` is ignored, except `docs/media/sim_warren_lap.mp4`, `docs/media/fix9_overhead_20261222.mp4` (phone video from above of the fix 9 run `outputs/run_20261222_192204`) and `extras/live_track_mapping/live_mapping_simulator.mp4`).
+- Run outputs and videos go to `outputs/` and are not committed (`*.mp4` is ignored, except `docs/media/sim_warren_lap.mp4` and `extras/live_track_mapping/live_mapping_simulator.mp4`).
 
 ## Data formats
 - `commands.csv` (every run, in `races/<date_time>/`): one row per video frame, about 25 frames per second. Columns: `time,frame,wheel,speed,processed`.

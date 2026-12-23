@@ -45,7 +45,8 @@ FIXES = {1: "config/universal_pink_far.json", 2: "config/universal_pink_corner.j
          3: "config/universal_pink_kp30.json", 4: "config/universal_pink_rightlock.json",
          5: "config/universal_pink_quick.json", 6: "config/universal_pink_brake.json",
          7: "config/universal_pink_steady7.json", 8: "config/universal_pink_steady8.json",
-         9: "config/universal_pink_steady9.json"}   # go.py race --fix N
+         9: "config/universal_pink_steady9.json",
+         10: "config/universal_pink_steady10.json"}   # go.py race --fix N
 QUIET = False
 
 
@@ -303,7 +304,7 @@ def main() -> None:
     ap.add_argument("--car-wifi", help="the car's Wi-Fi name (default: the saved WL_FPV_CAR_... one)")
     ap.add_argument("--stay", action="store_true", help="stay on the car's Wi-Fi at the end")
     ap.add_argument("--quiet", action="store_true", help="no window, terminal messages only")
-    ap.add_argument("--fix", type=int, choices=(1, 2, 3, 4, 5, 6, 7, 8, 9),
+    ap.add_argument("--fix", type=int, choices=(1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
                     help="race: a try at the drift after the left U (1 = far point follows the bend, "
                          "config/universal_pink_far.json; 2 = that + an earlier turn, config/universal_pink_corner.json; "
                          "3 = 2 + a stronger pull back to the centre, config/universal_pink_kp30.json; "
@@ -313,7 +314,8 @@ def main() -> None:
                          "7 = 5 + the delay model at 0.30 s, best in the simulator calibrated to this car, config/universal_pink_steady7.json; "
                          "8 = 7 + a steering trim for this car's right pull (straight at Wheel ~43), "
                          "config/universal_pink_steady8.json; "
-                         "9 = 8 + no steering against a sharp turn the dashes show ahead, config/universal_pink_steady9.json)")
+                         "9 = 8 + no steering against a sharp turn the dashes show ahead, config/universal_pink_steady9.json; "
+                         "10 = 9 + slower at full lock and before sharp turns, config/universal_pink_steady10.json)")
     ap.add_argument("--lock", action="store_true",
                     help="test: only the right-steering check (is there more range than full right today?)")
     ap.add_argument("--simple", action="store_true",
