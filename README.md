@@ -109,6 +109,21 @@ Each run is saved in `outputs/run_<date>_<time>/`:
 - `overlay.mp4`: the same video with the overlay
 - `commands.csv`: one row per video frame: `time,frame,wheel,speed,processed`
 
+## Videos (May Caspi): the real car from above, fixes 7-9 (2026-12-22)
+**Google Drive folder:** <https://drive.google.com/drive/folders/1ri2O8B_a-8NH2SU_ASEzmrAbCXNJEaLO?usp=drive_link>
+
+Phone videos from above of my runs on the pink board, good ones and less good ones, in the order of the fixes:
+
+| File | Run | What you see |
+|---|---|---|
+| `1_fix7_18-12_leaves_at_corner.mp4` | `--fix 7` | drives on the dashes, leaves the board at the top-left right corner |
+| `2_fix8_18-50_better_still_exits.mp4` | `--fix 8` (steering trim) | better; still leaves the lane at the right corner after a left bend |
+| `3_19-06a.mp4`, `3_19-06b.mp4` | 19:06 | more tries |
+| `4_fix9_19-25_best.mp4` | `--fix 9` | the best so far |
+| `5_fix9_19-27.mp4` | 19:27 | a clean lap, then it leaves the board at the right corner right after the left U (the reason for `--fix 10`) |
+
+Videos are not kept in git (`*.mp4` is ignored); they are in this Drive folder.
+
 ## Demos
 | Folder | What it is |
 |---|---|
