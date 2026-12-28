@@ -433,6 +433,9 @@ class CarConfig:
     # The asg engine (config section "asg") speaks these units, so it needs command_map "asg4".
     command_map: str = "linear"
     asg_steer_trim: int = 0
+    # 2026-12-27: True = the trim fades to 0 towards full lock (full trim at straight, none at Wheel 0 / 100),
+    # so the trim no longer takes range off full right (0xE0 -> 0xDA with trim -6: wider right turns)
+    asg_steer_trim_fade: bool = False
     asg_steer_right_max: int = 61
     asg_steer_left_max: int = 64
     asg_steer_right_sat: int = 96
@@ -774,6 +777,9 @@ class AsgConfig:
     sharp_release_n: int = 2
     sharp_max_s: float = 3.0
     sharp_lock: bool = True          # False = slow down only (no forced lock): the PD keeps steering
+    # 2026-12-27: the speed stays at most sharp_speed for sharp_slow_s after a sharp bend was last seen (the bend
+    # is often seen on 1 frame only, then the speed went straight back to 20-22 inside the turn). 0 = off.
+    sharp_slow_s: float = 0.0
     # v4.0 curve lane (src/mobilcar/curve_lane.py, CurveLaneConfig keys; off unless "enabled": true): whole
     # line shapes on the ground; vets ASG4's centre (item 3), gives the PD's far point by arc length (item 1)
     # and blocks steering against a sharp turn seen ahead (item 2).

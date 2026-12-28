@@ -41,6 +41,19 @@ from tools.pink30.any_board import AnyBoardEnhancer
 PROFILE = ROOT / "config/universal_pink_anchor.json"
 
 
+FLOOR_ON = 0.25      # floor guard: share of floor in the near half of the picture on the side the wheel is locked to
+FLOOR_OFF = 0.10     # ...while the other side is (almost) all board
+FLOOR_LOCK = 25.0    # wheel at most this far from full lock
+
+
+def floor_left_right(det_frame: np.ndarray) -> tuple[float, float]:
+    """Share of 'not the board' (the enhancer's NON_PAPER colour) in the near 45 % of the picture, left and right half."""
+    band = det_frame[int(det_frame.shape[0] * 0.55):]
+    off = np.abs(band.astype(np.int16) - np.array(PinkBoardEnhancer.NON_PAPER_BGR, dtype=np.int16)).sum(axis=2) < 25
+    half = off.shape[1] // 2
+    return float(off[:, :half].mean()), float(off[:, half:].mean())
+
+
 class Demo30Pipeline(asg_engine.AsgPipeline):
     """Wraps a Demo 9 AsgPipeline with PinkBoardEnhancer on the detector input + Map 19 display."""
 
@@ -57,8 +70,14 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         start_max_speed: float | None = None,
         start_cap_s: float = 0.0,
         label: str | None = None,
+        floor_guard: bool = False,
     ):
         self._base_pipe = base_pipe
+        # 2026-12-27 (--floor-guard, go.py race --fix 13): while driving blind (HOLD) at a lock towards a side where
+        # the floor beyond the board is seen and the other side is board, steer to the other lock instead
+        self.floor_guard = bool(floor_guard)
+        self.floor_lr = (0.0, 0.0)
+        self.floor_flips = 0
         # Disable base white-balance view so our enhanced white-paper image is not double-processed
         self._base_pipe.cfg.asg.view = ""
         self._base_pipe.balance = None
@@ -127,6 +146,23 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         if active_cap is not None and res.command.speed > 0.0 and res.command.speed > active_cap:
             res.command.speed = float(active_cap)
             self._base_pipe._set_history(t, speed=float(active_cap))
+
+        # 2c) Floor guard (--floor-guard): never hold blind towards the floor (cf. a friend's car, OOP-Ex4 D54)
+        if self.floor_guard:
+            self.floor_lr = floor_left_right(enh.det_frame)
+            w = float(res.command.wheel)
+            if res.command.state == "HOLD" and res.command.speed > 0.0:
+                fl, fr = self.floor_lr
+                new = None
+                if w <= FLOOR_LOCK and fl >= FLOOR_ON and fr <= FLOOR_OFF:
+                    new = 100.0                                    # holding left into the floor: right
+                elif w >= 100.0 - FLOOR_LOCK and fr >= FLOOR_ON and fl <= FLOOR_OFF:
+                    new = 0.0                                      # holding right into the floor: left
+                if new is not None:
+                    res.command.wheel = new
+                    self._base_pipe._set_history(t, wheel=new)     # the delay model replays what is sent
+                    res.detection.source += "/floor"
+                    self.floor_flips += 1
 
         # 3) Feed display-only Map 19 (runs in background thread in live mode; zero steering effect)
         if self.mapped is not None:
@@ -279,6 +315,7 @@ def run_offline(
     start_cap_s: float = 0.0,
     label: str | None = None,
     board: str = "pink",
+    floor_guard: bool = False,
 ) -> Path:
     """Replay an existing recorded run synchronously through Demo 30."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -295,6 +332,7 @@ def run_offline(
         start_cap_s=start_cap_s,
         label=label,
         enhancer=AnyBoardEnhancer() if board == "any" else None,
+        floor_guard=floor_guard,
     )
 
     rows = {}
@@ -351,6 +389,8 @@ def main() -> None:
     ap.add_argument("--board", choices=("pink", "any"), default="pink",
                     help="pink (default, The Golden Demo) or any: a light board of any colour with dark lines "
                          "(tools/pink30/any_board.py)")
+    ap.add_argument("--floor-guard", action="store_true",
+                    help="while driving blind at a lock towards the floor beyond the board, steer to the other lock")
     args = ap.parse_args()
 
     board_cm = (float(args.board_cm[0]), float(args.board_cm[1])) if args.board_cm else None
@@ -368,6 +408,7 @@ def main() -> None:
             start_cap_s=args.start_cap_s,
             label=args.label,
             board=args.board,
+            floor_guard=args.floor_guard,
         )
         print(f"Demo 30 offline results saved to {out}")
         return
@@ -386,6 +427,7 @@ def main() -> None:
         start_cap_s=args.start_cap_s,
         label=args.label,
         enhancer=AnyBoardEnhancer() if args.board == "any" else None,
+        floor_guard=args.floor_guard,
     )
 
     orig_factory = asg_engine.make_pipeline

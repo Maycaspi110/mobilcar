@@ -590,6 +590,7 @@ class AsgPipeline:
         self._sharp_straight = 0
         self._sharp_other = 0
         self.sharp_last: tuple | None = None # (turn deg, radius m, start m) of the last frame's bend, for the log
+        self._sharp_seen_t: float | None = None   # sharp_slow_s: when a sharp bend was last seen
         self.balance = BoardBalance(cfg.asg.wb_frames) if cfg.asg.view == "wb" else None   # surface: pink board
         from mobilcar.simple_drive import SimpleConfig, SimpleDrive
         scfg = SimpleConfig.from_dict(cfg.asg.simple)
@@ -1066,6 +1067,10 @@ class AsgPipeline:
             if b[1] <= a.sharp_k * r_lock:
                 side = 1 if b[0] > 0 else -1
                 speed = min(speed, a.sharp_speed)             # a sharp bend in view: slow down already
+                self._sharp_seen_t = t
+        if (a.sharp_slow_s > 0.0 and side == 0 and self._sharp_seen_t is not None
+                and t - self._sharp_seen_t <= a.sharp_slow_s):
+            speed = min(speed, a.sharp_speed)                 # sharp_slow_s: stay slow through the bend
         if not a.sharp_lock:
             return wheel, speed
         if self.sharp_side == 0:

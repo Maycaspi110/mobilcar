@@ -50,7 +50,10 @@ FIXES = {1: "config/universal_pink_far.json", 2: "config/universal_pink_corner.j
          5: "config/universal_pink_quick.json", 6: "config/universal_pink_brake.json",
          7: "config/universal_pink_steady7.json", 8: "config/universal_pink_steady8.json",
          9: "config/universal_pink_steady9.json",
-         10: "config/universal_pink_steady10.json"}   # go.py race --fix N
+         10: "config/universal_pink_steady10.json",
+         11: "config/universal_pink_steady11.json",
+         12: "config/universal_pink_steady12.json",
+         13: "config/universal_pink_steady12.json"}   # 13 = 12 + --floor-guard (drive.py)   # go.py race --fix N
 QUIET = False
 
 
@@ -242,9 +245,14 @@ def stop_child(p: subprocess.Popen, web: bool) -> int:
         return 1
 
 
-def run(args: list[str], web: bool = False) -> int:
-    """Run a program until it ends, Ctrl+C, or the red button in the message window."""
+def run(args: list[str], web: bool = False, high: bool = False) -> int:
+    """Run a program until it ends, Ctrl+C, or the red button in the message window.
+    high (the autonomous run, 2026-12-27): on Windows the program gets high priority, so other programs
+    (Zoom, Chrome, Radeon Software ...) do not slow its 25 decisions a second (run 14:01: 37 ms a frame
+    instead of ~19, 349 of 1446 frames skipped). The Mac is unchanged."""
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform.startswith("win") else 0
+    if high and sys.platform.startswith("win"):
+        flags |= subprocess.HIGH_PRIORITY_CLASS
     p = subprocess.Popen([PY, *args], cwd=ROOT, creationflags=flags)
     try:
         while True:
@@ -308,7 +316,7 @@ def main() -> None:
     ap.add_argument("--car-wifi", help="the car's Wi-Fi name (default: the saved WL_FPV_CAR_... one)")
     ap.add_argument("--stay", action="store_true", help="stay on the car's Wi-Fi at the end")
     ap.add_argument("--quiet", action="store_true", help="no window, terminal messages only")
-    ap.add_argument("--fix", type=int, choices=(1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
+    ap.add_argument("--fix", type=int, choices=(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13),
                     help="race: a try at the drift after the left U (1 = far point follows the bend, "
                          "config/universal_pink_far.json; 2 = that + an earlier turn, config/universal_pink_corner.json; "
                          "3 = 2 + a stronger pull back to the centre, config/universal_pink_kp30.json; "
@@ -319,7 +327,10 @@ def main() -> None:
                          "8 = 7 + a steering trim for this car's right pull (straight at Wheel ~43), "
                          "config/universal_pink_steady8.json; "
                          "9 = 8 + no steering against a sharp turn the dashes show ahead, config/universal_pink_steady9.json; "
-                         "10 = 9 + slower at full lock and before sharp turns, config/universal_pink_steady10.json)")
+                         "10 = 9 + slower at full lock and before sharp turns, config/universal_pink_steady10.json; "
+                         "11 = 10 + full right as in The Golden Demo (the trim fades out at full lock), config/universal_pink_steady11.json; "
+                         "12 = 11 + stays slow (13) for 0.8 s after a sharp bend is seen, config/universal_pink_steady12.json; "
+                         "13 = 12 + floor guard: driving blind at a lock towards the floor beyond the board, it steers to the other lock)")
     ap.add_argument("--golden", action="store_true",
                     help="race: The Golden Demo (config/universal_pink_anchor.json), the result handed in; "
                          "without it: Steady Drive (config/steady_drive.json)")
@@ -392,13 +403,15 @@ def main() -> None:
             if a.fix:
                 race[race.index("--config") + 1] = FIXES[a.fix]
                 race[race.index("--label") + 1] += f" - FIX {a.fix}"
+                if a.fix == 13:
+                    race.append("--floor-guard")
             if a.simple:
                 race[race.index("--config") + 1] = "config/universal_pink_simple.json"
                 race[race.index("--label") + 1] += " - SIMPLE"
             if a.board in ("any", "white"):
                 race += ["--board", "any"]
                 race[race.index("--label") + 1] += " - ANY BOARD"
-            run(race)
+            run(race, high=True)
             after = newest_run()
             if after is not None and after != before:
                 speak("הריצה נשמרה. הנה הסיכום.")

@@ -413,7 +413,7 @@ ACTIVE_CONFIGS = ("default", "sim_mini_monaco", "real_car_slow", "real_car_slow_
                   "universal_pink_leftbudget", "universal_pink_turnbudget", "universal_pink_steady", "universal_pink_blip",
                   "universal_pink_anchor", "universal_pink_anchor_smooth", "universal_pink_prejump",
                   "universal_pink_corner", "universal_pink_far", "universal_pink_kp30",
-                  "universal_pink_rightlock", "universal_pink_quick", "universal_pink_brake", "universal_pink_simple", "universal_pink_steady7", "universal_pink_steady8", "universal_pink_steady9", "universal_pink_steady10", "steady_drive")   # go.py race (steady_drive, 2026-12-23), --fix 2 / 1 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10, --simple (2026-12-21)
+                  "universal_pink_rightlock", "universal_pink_quick", "universal_pink_brake", "universal_pink_simple", "universal_pink_steady7", "universal_pink_steady8", "universal_pink_steady9", "universal_pink_steady10", "universal_pink_steady11", "universal_pink_steady12", "steady_drive")   # go.py race (steady_drive, 2026-12-23), --fix 2 / 1 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10, --simple (2026-12-21)
 
 
 def test_config_folder_holds_only_the_active_configs():
@@ -1122,3 +1122,69 @@ def test_steady_drive_is_fix_10_and_the_default_race():
     assert go.MAIN[go.MAIN.index("--label") + 1] == "STEADY DRIVE"
     assert [x for x in go.MAIN if x not in ("config/steady_drive.json", "STEADY DRIVE")] == \
            [x for x in go.GOLDEN if x not in ("config/universal_pink_anchor.json", "THE GOLDEN DEMO")]
+
+
+def test_fix_11_is_fix_10_with_full_right_as_the_golden_demo():
+    """go.py race --fix 11 (2026-12-27): the trim fades out at full lock, so full right is 0xE0 again (fix 10: 0xDA)."""
+    from mobilcar.car_link import asg4_bytes
+    a = _strip(json.loads((ROOT / "config" / "universal_pink_steady11.json").read_text(encoding="utf-8")))
+    b = _strip(json.loads((ROOT / "config" / "universal_pink_steady10.json").read_text(encoding="utf-8")))
+    assert a["car"].pop("asg_steer_trim_fade") is True
+    assert a == b
+    f11 = load_config(ROOT / "config" / "universal_pink_steady11.json").car
+    f10 = load_config(ROOT / "config" / "universal_pink_steady10.json").car
+    gd = load_config(ROOT / "config" / "universal_pink_anchor.json").car
+    assert asg4_bytes(f11, 100.0, 0.0)[0] == asg4_bytes(gd, 100.0, 0.0)[0] == 0xE0
+    assert asg4_bytes(f10, 100.0, 0.0)[0] == 0xDA                        # fix 10 unchanged
+    assert asg4_bytes(f11, 50.0, 0.0)[0] == asg4_bytes(f10, 50.0, 0.0)[0] == 0x80 - 6   # straight still trimmed
+
+
+def test_fix_12_is_fix_11_slow_through_sharp_bends():
+    """go.py race --fix 12 (2026-12-27): sharp_slow_s 0.8 + sharp_k 3 on top of fix 11; off by default."""
+    from mobilcar.config import AsgConfig
+    a = _strip(json.loads((ROOT / "config" / "universal_pink_steady12.json").read_text(encoding="utf-8")))
+    b = _strip(json.loads((ROOT / "config" / "universal_pink_steady11.json").read_text(encoding="utf-8")))
+    assert a["asg"].pop("sharp_slow_s") == 0.8 and a["asg"].pop("sharp_k") == 3.0
+    b["asg"].pop("sharp_k")
+    assert a == b
+    assert AsgConfig().sharp_slow_s == 0.0
+
+
+def test_go_race_runs_with_high_priority_on_windows(monkeypatch):
+    """go.py run(..., high=True) (the autonomous run, 2026-12-27): HIGH_PRIORITY_CLASS on Windows only."""
+    import importlib.util
+    import subprocess
+    import sys
+    spec = importlib.util.spec_from_file_location("go_prio", ROOT / "go.py")
+    go = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(go)
+    seen = []
+
+    class P:
+        def __init__(self, cmd, cwd=None, creationflags=0):
+            seen.append(creationflags)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", P)
+    go.run(["x.py"], high=True)
+    go.run(["x.py"])
+    if sys.platform.startswith("win"):
+        assert seen[0] & subprocess.HIGH_PRIORITY_CLASS and not seen[1] & subprocess.HIGH_PRIORITY_CLASS
+    else:
+        assert seen == [0, 0]
+    assert "run(race, high=True)" in (ROOT / "go.py").read_text(encoding="utf-8")
+
+
+def test_floor_guard_measures_floor_left_and_right():
+    """tools/pink30/drive.py floor_left_right (go.py race --fix 13, 2026-12-27): floor = the enhancer's NON_PAPER colour."""
+    import numpy as np
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from tools.pink30.drive import floor_left_right
+    from tools.pink30.enhancer import PinkBoardEnhancer
+    img = np.full((360, 640, 3), 255, np.uint8)
+    img[200:, :320] = PinkBoardEnhancer.NON_PAPER_BGR            # floor on the near left only
+    fl, fr = floor_left_right(img)
+    assert fl > 0.9 and fr == 0.0

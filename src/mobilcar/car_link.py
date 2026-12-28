@@ -58,7 +58,8 @@ def asg4_bytes(cfg: CarConfig, wheel: float, speed: float) -> tuple[int, int]:
     mag = a * mx
     if sat > mx and a > k:
         mag = k * mx + (a - k) / (1.0 - k) * (sat - k * mx)
-    ch1 = max(0, min(255, round(0x80 + cfg.asg_steer_trim + math.copysign(mag, d))))
+    trim = cfg.asg_steer_trim * ((1.0 - a) if cfg.asg_steer_trim_fade else 1.0)
+    ch1 = max(0, min(255, round(0x80 + trim + math.copysign(mag, d))))
     s = 0.0 if not math.isfinite(speed) else min(100.0, max(0.0, float(speed)))
     if s <= 0.0:
         ch2 = 0x80
