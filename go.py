@@ -3,6 +3,11 @@ r"""ONE command for the real car. It joins the car's Wi-Fi by itself, shows the 
     .venv\Scripts\python go.py          live camera in the browser + manual driving (arrows / W A S D, S = reverse)
     .venv\Scripts\python go.py race     autonomous run (Steady Drive, config/steady_drive.json); its live camera
                                         window opens on top, and at the end the computer tells you how the run went
+    .venv\Scripts\python go.py city     final project: the autonomous run (fix 13, slow: speed 16) + the city's
+                                        traffic-control app in the browser (traffic light, pedestrian, slow zone)
+    .venv\Scripts\python go.py city-try the same app on a recorded run (no car, no Wi-Fi change)
+    .venv\Scripts\python go.py city-sim the same app with the city simulator: the drawn track from above,
+                                        you press red / pedestrian / obstacle and see what the car does
     .venv\Scripts\python go.py race --golden     the same with The Golden Demo (the result handed in)
     .venv\Scripts\python go.py race any     the same on a light board of ANY colour with dark lines
                                         (white + black, white + blue, pink ...)
@@ -265,6 +270,49 @@ def run(args: list[str], web: bool = False, high: bool = False) -> int:
         return stop_child(p, web)
 
 
+CITY_URL = "http://localhost:8010"
+
+
+def open_city_app() -> None:
+    """go.py city: open the traffic-control app in the browser once the drive program serves it."""
+    import urllib.request
+    import webbrowser
+
+    def wait_and_open():
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(CITY_URL + "/status", timeout=1)
+                webbrowser.open(CITY_URL)
+                return
+            except OSError:
+                time.sleep(0.5)
+
+    threading.Thread(target=wait_and_open, daemon=True).start()
+
+
+TRY_RUN = "run_20261227_143347"     # the best recorded run on the pink board (fix 12, 2026-12-27 14:33)
+
+
+def city_try() -> None:
+    """go.py city-try: the traffic-control app on a recorded run played at its own pace (no car needed)."""
+    runs = [ROOT / "outputs" / TRY_RUN] + sorted((ROOT / "outputs").glob("run_*"), key=lambda q: q.stat().st_mtime)[::-1]
+    run_dir = next((r for r in runs if (r / "original.mp4").exists() and (r / "commands.csv").exists()), None)
+    if run_dir is None:
+        speak("אין הקלטה של נסיעה בתיקייה outputs.")
+        return
+    speak(f"האפליקציה נפתחת בדפדפן עוד רגע ({CITY_URL}).\nנסיעה מוקלטת: {run_dir.name}. לסיום: הכפתור האדום כאן.")
+    open_city_app()
+    run(["tools/pink30/drive.py", "--video", str(run_dir), "--out", str(ROOT / "outputs" / "city_try"), "--no-map",
+         "--config", "config/universal_pink_steady12.json", "--floor-guard", "--max-speed", "16", "--city", "--realtime"])
+
+
+def city_sim() -> None:
+    """go.py city-sim: the traffic-control app with the city simulator (tools/city_sim.py), no car needed."""
+    speak(f"הסימולטור של העיר נפתח בדפדפן עוד רגע ({CITY_URL}).\nלחצי על הכפתורים ותראי מה האוטו עושה. לסיום: הכפתור האדום כאן.")
+    open_city_app()
+    run(["tools/city_sim.py"])
+
+
 def newest_run(pattern: str = "run_*") -> Path | None:
     runs = sorted((ROOT / "outputs").glob(pattern), key=lambda q: q.stat().st_mtime)
     return runs[-1] if runs else None
@@ -309,7 +357,7 @@ def stop_everything() -> None:
 def main() -> None:
     global QUIET
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", nargs="?", default="web", choices=("web", "race", "test", "stop"))
+    ap.add_argument("what", nargs="?", default="web", choices=("web", "race", "city", "city-try", "city-sim", "test", "stop"))
     ap.add_argument("board", nargs="?", default="pink", choices=("pink", "any", "white"),
                     help="race: pink = The Golden Demo; any (or white) = a light board of ANY colour with dark "
                          "lines (tools/pink30/any_board.py), the rest is The Golden Demo")
@@ -346,7 +394,18 @@ def main() -> None:
                     help="while it runs: university Wi-Fi does not connect by itself, and a dropped car Wi-Fi "
                          "is joined again")
     a = ap.parse_args()
+    a.city = a.what == "city"
+    if a.city:                     # final project: the race (fix 13, top speed 20.5) + the simulated city's app
+        a.what = "race"
+        a.fix = a.fix or 13
+        a.speed = 16.0 if a.speed is None else a.speed   # slow: it needs to see, not to be fast
     QUIET = a.quiet
+    if a.what == "city-try":       # the city's app on a recorded run, no car and no Wi-Fi change
+        city_try()
+        return
+    if a.what == "city-sim":       # the city's app with the simulator, no car and no Wi-Fi change
+        city_sim()
+        return
     if a.what == "stop":
         stop_everything()
         return
@@ -411,6 +470,10 @@ def main() -> None:
             if a.board in ("any", "white"):
                 race += ["--board", "any"]
                 race[race.index("--label") + 1] += " - ANY BOARD"
+            if a.city:
+                race += ["--city"]
+                race[race.index("--label") + 1] = "CITY - " + race[race.index("--label") + 1]
+                open_city_app()
             run(race, high=True)
             after = newest_run()
             if after is not None and after != before:

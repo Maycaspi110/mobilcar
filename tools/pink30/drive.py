@@ -24,6 +24,7 @@ from dataclasses import replace
 import math
 from pathlib import Path
 import sys
+import time
 
 import cv2
 import numpy as np
@@ -71,8 +72,14 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         start_cap_s: float = 0.0,
         label: str | None = None,
         floor_guard: bool = False,
+        city=None,
+        city_app=None,
     ):
         self._base_pipe = base_pipe
+        # final project (--city): the simulated city's rules (mobilcar.city.CityState) and its traffic-control app
+        self.city = city
+        self.city_app = city_app
+        self.city_reason = ""
         # 2026-12-27 (--floor-guard, go.py race --fix 13): while driving blind (HOLD) at a lock towards a side where
         # the floor beyond the board is seen and the other side is board, steer to the other lock instead
         self.floor_guard = bool(floor_guard)
@@ -164,6 +171,15 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                     res.detection.source += "/floor"
                     self.floor_flips += 1
 
+        # 2d) The simulated city (--city): red light, pedestrian, slow zone, emergency stop; only ever slows down
+        if self.city is not None:
+            w0, v0 = float(res.command.wheel), float(res.command.speed)
+            _, v, self.city_reason = self.city.apply(w0, v0, res.command.state)
+            if v != v0:
+                res.command.speed = float(v)
+                self._base_pipe._set_history(t, speed=float(v))     # the delay model replays what is sent
+                res.detection.source += "/city"
+
         # 3) Feed display-only Map 19 (runs in background thread in live mode; zero steering effect)
         if self.mapped is not None:
             latency = self._base_pipe.latency_s()
@@ -201,6 +217,23 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
     def render_result(self, res) -> None:
         self._base_pipe.render_result(res)
         res.overlay = self._draw_demo30(res.overlay, res)
+        if self.city is not None:
+            res.overlay = self._draw_city(res.overlay)
+        if self.city_app is not None:
+            self.city_app.publish(res.overlay)
+
+    def _draw_city(self, image: np.ndarray) -> np.ndarray:
+        """The city's traffic light (top right) and, when the city slows or stops the car, why."""
+        out = image.copy()
+        light = self.city.status()["light"]
+        colours = {"red": (54, 67, 244), "yellow": (59, 235, 255), "green": (80, 175, 76)}
+        x = out.shape[1] - 30
+        for k, name in enumerate(("red", "yellow", "green")):
+            cv2.circle(out, (x, 50 + 26 * k), 10, colours[name] if light == name else (70, 70, 70), -1)
+        if self.city_reason:
+            cv2.putText(out, self.city_reason.upper(), (10, out.shape[0] - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
+                        (0, 0, 255), 2, cv2.LINE_AA)
+        return out
 
     def redraw(self, frame, prev):
         out = self._base_pipe.redraw(frame, prev)
@@ -316,8 +349,12 @@ def run_offline(
     label: str | None = None,
     board: str = "pink",
     floor_guard: bool = False,
+    city=None,
+    city_app=None,
+    realtime: bool = False,
 ) -> Path:
-    """Replay an existing recorded run synchronously through Demo 30."""
+    """Replay an existing recorded run synchronously through Demo 30.
+    realtime: play it at the recording's own pace (for watching the city app without the car)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     _install_demo9(cfg_path)
     cfg = load_config(cfg_path)
@@ -333,7 +370,11 @@ def run_offline(
         label=label,
         enhancer=AnyBoardEnhancer() if board == "any" else None,
         floor_guard=floor_guard,
+        city=city,
+        city_app=city_app,
     )
+    if city_app is not None:
+        render_overlay = True                                   # the app shows the overlay
 
     rows = {}
     csv_path = run_dir / "commands.csv"
@@ -349,6 +390,7 @@ def run_offline(
         writer = cv2.VideoWriter(str(out_dir / "overlay_demo30.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (640, 360))
 
     idx = 0
+    clock0 = None                                               # realtime: (wall clock, run time) at the start
     while True:
         ok, frame = cap.read()
         if not ok:
@@ -360,6 +402,12 @@ def run_offline(
             t = rows[idx][0]
         else:
             t = idx / fps
+        if realtime:
+            if clock0 is None:
+                clock0 = (time.monotonic(), t)
+            lag = (t - clock0[1]) - (time.monotonic() - clock0[0])
+            if lag > 0:
+                time.sleep(lag)
         res = d30.step(frame, t, render=render_overlay)
         if writer is not None:
             writer.write(res.overlay)
@@ -391,7 +439,21 @@ def main() -> None:
                          "(tools/pink30/any_board.py)")
     ap.add_argument("--floor-guard", action="store_true",
                     help="while driving blind at a lock towards the floor beyond the board, steer to the other lock")
+    ap.add_argument("--city", action="store_true",
+                    help="final project: the simulated city (traffic light, pedestrian, slow zone) and its "
+                         "traffic-control app on http://localhost:<--city-port>")
+    ap.add_argument("--city-port", type=int, default=8010)
+    ap.add_argument("--realtime", action="store_true", help="offline --video: play at the recording's own pace")
     args = ap.parse_args()
+
+    city = city_app = None
+    if args.city:
+        from mobilcar.city import CityState
+        from tools.city_app import CityApp
+        city = CityState()
+        city_app = CityApp(city)
+        city_app.start(args.city_port)
+        print(f"City traffic control: http://localhost:{args.city_port}")
 
     board_cm = (float(args.board_cm[0]), float(args.board_cm[1])) if args.board_cm else None
 
@@ -409,6 +471,9 @@ def main() -> None:
             label=args.label,
             board=args.board,
             floor_guard=args.floor_guard,
+            city=city,
+            city_app=city_app,
+            realtime=args.realtime,
         )
         print(f"Demo 30 offline results saved to {out}")
         return
@@ -428,6 +493,8 @@ def main() -> None:
         label=args.label,
         enhancer=AnyBoardEnhancer() if args.board == "any" else None,
         floor_guard=args.floor_guard,
+        city=city,
+        city_app=city_app,
     )
 
     orig_factory = asg_engine.make_pipeline

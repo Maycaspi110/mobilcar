@@ -1,0 +1,179 @@
+"""Final project (branch The-finel-project): the simulated city (src/mobilcar/city.py) and its
+traffic-control app (tools/city_app.py)."""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from mobilcar.city import GREEN, RED, YELLOW, CityConfig, CityState  # noqa: E402
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_green_changes_nothing_red_stops():
+    city = CityState(clock=Clock())
+    assert city.apply(60.0, 20.0) == (60.0, 20.0, "")
+    city.command(RED)
+    assert city.apply(60.0, 20.0) == (60.0, 0.0, "red light")
+
+
+def test_yellow_and_slow_zone_only_lower_the_speed():
+    city = CityState(CityConfig(yellow_speed=13.0, slow_zone_speed=15.0), clock=Clock())
+    city.command(YELLOW)
+    assert city.apply(50.0, 20.0)[1:] == (13.0, "yellow light")
+    assert city.apply(50.0, 10.0)[1:] == (10.0, "")          # never raises the speed
+    city.command(GREEN)
+    city.command("slow")
+    assert city.apply(50.0, 20.0)[1:] == (15.0, "slow zone")
+    city.command("slow")                                       # the button toggles
+    assert city.apply(50.0, 20.0)[1:] == (20.0, "")
+
+
+def test_pedestrian_stops_the_car_until_crossed():
+    clk = Clock()
+    city = CityState(CityConfig(pedestrian_s=4.0), clock=clk)
+    city.command("pedestrian")
+    assert city.apply(50.0, 20.0)[1:] == (0.0, "pedestrian crossing")
+    clk.t += 3.9
+    assert city.apply(50.0, 20.0)[1] == 0.0
+    clk.t += 0.2
+    assert city.apply(50.0, 20.0)[1:] == (20.0, "")
+
+
+def test_emergency_beats_everything_and_reset_clears():
+    city = CityState(clock=Clock())
+    city.command("emergency")
+    city.command(GREEN)
+    assert city.apply(50.0, 20.0)[1:] == (0.0, "emergency stop")
+    city.command("reset")
+    assert city.apply(50.0, 20.0)[1:] == (20.0, "")
+
+
+def test_timer_cycles_green_yellow_red():
+    clk = Clock()
+    city = CityState(CityConfig(cycle_green_s=10, cycle_yellow_s=2, cycle_red_s=5), clock=clk)
+    city.command("timer")
+    seen = []
+    for dt in (0.0, 9.9, 0.2, 2.0, 4.8, 0.2):   # 0, 9.9, 10.1, 12.1, 16.9, 17.1 s
+        clk.t += dt
+        city.apply(50.0, 20.0)
+        seen.append(city.light)
+    assert seen == [GREEN, GREEN, YELLOW, RED, RED, GREEN]
+
+
+def test_unknown_command_is_refused():
+    with pytest.raises(ValueError):
+        CityState().command("blue")
+
+
+def test_app_buttons_status_and_video():
+    from fastapi.testclient import TestClient
+    from tools.city_app import CityApp
+
+    city = CityState(clock=Clock())
+    app = CityApp(city)
+    c = TestClient(app.app)
+    assert "City Traffic Control" in c.get("/").text
+    assert c.post("/city/red").json()["light"] == RED
+    assert c.post("/city/nope").status_code == 400
+    city.apply(70.0, 18.0, "TRACKING")
+    car = c.get("/status").json()["car"]
+    assert car == {"wheel": 70.0, "speed": 0.0, "state": "TRACKING", "reason": "red light", "light": RED}
+    app.publish(np.zeros((36, 64, 3), np.uint8))
+    assert app._jpeg is not None and app._jpeg[:2] == b"\xff\xd8"     # a JPEG for /video
+
+
+def test_drive_loop_stops_on_red_light():
+    """tools/pink30/drive.py --city: on a recorded frame the drive loop sends speed 0 on red, and the log says why."""
+    import cv2
+    from mobilcar import asg_engine
+    from mobilcar.config import load_config
+    from tools.pink30 import drive as d30
+
+    runs = sorted((ROOT / "outputs").glob("run_*/original.mp4"))
+    if not runs:
+        pytest.skip("no recorded run in outputs/")
+    cap = cv2.VideoCapture(str(runs[-1]))
+    frames = [cap.read()[1] for _ in range(30)]
+    cap.release()
+    if any(f is None for f in frames):
+        pytest.skip("recorded run too short")
+    cfg_path = ROOT / "config" / "steady_drive.json"
+    d30._install_demo9(cfg_path)
+    city = CityState(clock=Clock())
+    pipe = d30.Demo30Pipeline(asg_engine.make_pipeline(load_config(cfg_path)), threaded_map=False,
+                              enable_map=False, city=city)
+    for k, f in enumerate(frames[:20]):
+        pipe.step(f, k * 0.04, render=False)
+    city.command(RED)
+    res = pipe.step(frames[20], 0.8, render=True)
+    assert res.command.speed == 0.0 and pipe.city_reason == "red light"
+    assert pipe.rows[-1][-1] == 0.0                                    # the log has the speed the car got
+
+
+# ---------------------------------------------------------------- the city simulator (tools/city_sim.py)
+def _sim(clock=None):
+    from tools.city_sim import CitySim
+    city = CityState(clock=clock) if clock else CityState()
+    return city, CitySim(city)
+
+
+def _drive(sim, seconds):
+    for _ in range(int(seconds * 30)):
+        sim.step(1 / 30)
+
+
+def test_sim_stops_at_the_stop_line_on_red_and_goes_on_green():
+    city, sim = _sim()
+    city.command("red")
+    _drive(sim, 8)
+    assert sim.car.v == 0
+    assert 10 < sim.tr.ahead(sim.car.s, sim.tr.stop_s) < 40          # just before the white line
+    assert city.status()["car"]["reason"].startswith("red light")
+    city.command("green")
+    _drive(sim, 1.5)
+    assert sim.car.v > 100
+
+
+def test_sim_waits_for_the_pedestrian_before_the_crossing():
+    t = [0.0]
+    city, sim = _sim(clock=lambda: t[0])
+    while sim.tr.ahead(sim.car.s, sim.tr.cross_s) > 220:
+        sim.step(1 / 30)
+    city.command("pedestrian")
+    _drive(sim, 3)
+    assert sim.car.v == 0 and 30 < sim.tr.ahead(sim.car.s, sim.tr.cross_s) < 50
+    t[0] += city.cfg.pedestrian_s + 0.5                               # the pedestrian has crossed
+    _drive(sim, 1.5)
+    assert sim.car.v > 100
+
+
+def test_sim_slows_at_the_bumps_and_backs_up_for_an_obstacle():
+    city, sim = _sim()
+    while sim.tr.ahead(sim.car.s, sim.tr.bump_s[0]) > 20:
+        sim.step(1 / 30)
+    _drive(sim, 0.5)
+    assert sim.car.v < 0.5 * sim.V_MAX
+    city.command("obstacle")
+    seen = []
+    for _ in range(240):
+        sim.step(1 / 30)
+        if not seen or seen[-1] != sim.car.state:
+            seen.append(sim.car.state)
+    assert seen[-2:] == ["BACKING UP", "WAITING"]
+    assert city.status()["car"]["speed"] == 0 or sim.car.state == "WAITING"
+    city.command("obstacle")                                          # removed
+    _drive(sim, 1.5)
+    assert sim.car.state == "DRIVING" and sim.car.v > 100
+    assert sim.render(1.0).shape == (780, 580, 3)
