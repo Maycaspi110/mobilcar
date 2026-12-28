@@ -112,7 +112,7 @@ PAGE = """<!DOCTYPE html>
  <section class="panel" id="mapCard">
   <div class="ph"><h2>The city from above</h2><button class="ghost" onclick="flip()">Direction &#8634;</button></div>
   <div class="media"><img id="mapImg" src="/map" alt="city map" onclick="place(event)"></div>
-  <div class="pb" style="padding-top:0"><div class="hint">Click the map where the car really is: its position is an estimate.</div></div></section>
+  <div class="pb" style="padding-top:0"><div class="hint" id="mapHint">Finding where the car is: it learns from the car's turns (drive a little).</div></div></section>
  <aside class="side">
   <section class="panel"><div class="ph"><h2>Traffic light</h2><span class="sub" id="lightMode">manual</span></div><div class="pb">
    <div class="tl"><div class="housing"><div class="lamp red" id="l_red"></div><div class="lamp yellow" id="l_yellow"></div>
@@ -171,6 +171,9 @@ async function poll(){
   $('source').textContent = s.source;
   $('videoCard').style.display = s.has_video ? '' : 'none';
   $('b_fin').style.display = s.can_finish ? '' : 'none';
+  $('mapHint').textContent = s.place ? ('The map follows the car (its turns, seen by the camera). Stop line in '
+      + Math.round(s.place.stop_cm) + ' cm, zebra crossing in ' + Math.round(s.place.cross_cm) + ' cm. Click to correct.')
+    : "Finding where the car is: it learns from the car's turns (drive a little). Click the map to help.";
   $('mapCard').style.display = s.has_map ? '' : 'none';
   $('obsHint').style.display = s.source === 'simulator' ? 'none' : 'block';
   for(const c of ['red','yellow','green']){ $('l_'+c).classList.toggle('lit', s.light===c); $('b_'+c).classList.toggle('on', s.light===c && !s.timer); }

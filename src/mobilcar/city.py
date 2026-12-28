@@ -23,6 +23,12 @@ class CityConfig:
     cycle_green_s: float = 10.0       # automatic traffic light (timer mode)
     cycle_yellow_s: float = 2.0
     cycle_red_s: float = 5.0
+    # fixed places (28-12, May: the light and the pedestrian in their places): with the car's place on the map known,
+    # a red light stops it AT the stop line, and a pedestrian waits at the zebra crossing until the car comes near,
+    # then crosses in front of it. Distances along the road ahead of the car, cm.
+    stop_at_cm: float = 22.0          # stop when the line / the crossing is this close (the camera is ~0.4 s late)
+    ped_start_cm: float = 45.0        # the pedestrian starts crossing when the car is this close
+    ped_wait_s: float = 60.0          # ... and gives up waiting after this long
 
 
 class CityState:
@@ -34,6 +40,7 @@ class CityState:
         self.timer = False              # True: the light changes by itself (green -> yellow -> red -> green)
         self._timer_t0 = 0.0
         self.pedestrian_until = 0.0     # clock time until which a pedestrian is on the crossing
+        self.pedestrian_waiting = 0.0   # clock time until which a pedestrian waits at the crossing for the car
         self.slow_zone = False
         self.emergency = False
         self.obstacle = False           # the simulator's "place an obstacle" button (the real car uses its camera)
@@ -41,6 +48,8 @@ class CityState:
         self.last = {"wheel": 50.0, "speed": 0.0, "state": "", "reason": "", "light": GREEN}
         self.events: deque = deque(maxlen=40)   # (clock time, text): the page's event log
         self._t_start = clock()
+        self.places = False             # the drive knows where on the map the car is (fixed places)
+        self.place = None
         self._last_reason = ""
 
     def log(self, text: str) -> None:
@@ -61,8 +70,12 @@ class CityState:
                     self.light = GREEN
                 text = "Traffic light on automatic cycle" if self.timer else "Traffic light on manual"
             elif cmd == "pedestrian":
-                self.pedestrian_until = now + self.cfg.pedestrian_s
-                text = f"Pedestrian crossing ({self.cfg.pedestrian_s:g} s)"
+                if self.places:                 # the car's place is known: he waits at the zebra for the car
+                    self.pedestrian_waiting = now + self.cfg.ped_wait_s
+                    text = "Pedestrian waiting at the zebra crossing"
+                else:
+                    self.pedestrian_until = now + self.cfg.pedestrian_s
+                    text = f"Pedestrian crossing ({self.cfg.pedestrian_s:g} s)"
             elif cmd == "slow":
                 self.slow_zone = not self.slow_zone
                 text = "Slow zone on" if self.slow_zone else "Slow zone off"
@@ -73,7 +86,7 @@ class CityState:
                 self.obstacle = not self.obstacle
                 text = "Obstacle placed on the road" if self.obstacle else "Obstacle removed"
             elif cmd == "reset":
-                self.light, self.timer, self.pedestrian_until = GREEN, False, 0.0
+                self.light, self.timer, self.pedestrian_until, self.pedestrian_waiting = GREEN, False, 0.0, 0.0
                 self.slow_zone = self.emergency = self.obstacle = False
                 text = "City reset"
             else:
@@ -87,22 +100,35 @@ class CityState:
         return GREEN if k < c.cycle_green_s else YELLOW if k < c.cycle_green_s + c.cycle_yellow_s else RED
 
     # ------------------------------------------------------------------ every frame
-    def apply(self, wheel: float, speed: float, state: str = "", note: str = "") -> tuple[float, float, str]:
+    def apply(self, wheel: float, speed: float, state: str = "", note: str = "",
+              place: dict | None = None) -> tuple[float, float, str]:
         """(wheel, speed, reason) after the city's rules. speed is only ever lowered, never raised (a red light
         also stops backing up); reason is "" when the city changed nothing. note: shown on the page instead
-        when the city changed nothing (e.g. "obstacle ahead: stopping")."""
+        when the city changed nothing (e.g. "obstacle ahead: stopping"). place: where the car is (the map,
+        tools/city_view.CityView.places): {"stop_cm", "cross_cm"} along the road ahead; None = not known, then a
+        red light or a pedestrian stops the car at once, wherever it is."""
         now = self.clock()
         c = self.cfg
         with self._lock:
+            self.places = place is not None
+            self.place = place
             if self.timer:
                 self.light = self._timer_light(now)
+            if place is not None and now < self.pedestrian_waiting and place["cross_cm"] <= c.ped_start_cm:
+                self.pedestrian_waiting = 0.0                      # the car is near: he crosses now
+                self.pedestrian_until = now + c.pedestrian_s
+                self.events.append((round(now - self._t_start, 1), "Pedestrian crossing at the zebra"))
             reason = ""
+            red_here = self.light == RED and (place is None or place["stop_cm"] <= c.stop_at_cm)
+            ped_here = now < self.pedestrian_until and (place is None or place["cross_cm"] <= c.stop_at_cm)
             if self.emergency:
                 speed, reason = 0.0, "emergency stop"
-            elif self.light == RED:
-                speed, reason = 0.0, "red light"
-            elif now < self.pedestrian_until:
+            elif red_here:
+                speed, reason = 0.0, "red light" if place is None else "red light: stopped at the stop line"
+            elif ped_here:
                 speed, reason = 0.0, "pedestrian crossing"
+            elif self.light == RED and place is not None and place["stop_cm"] < 80.0 and speed > c.yellow_speed:
+                speed, reason = c.yellow_speed, "red light ahead"
             else:
                 if self.light == YELLOW and speed > c.yellow_speed:
                     speed, reason = c.yellow_speed, "yellow light"
@@ -130,6 +156,8 @@ class CityState:
                 "light": self.light,
                 "timer": self.timer,
                 "pedestrian_s": round(max(0.0, self.pedestrian_until - now), 1),
+                "pedestrian_waiting": now < self.pedestrian_waiting,
+                "place": None if self.place is None else {k: round(float(v), 1) for k, v in self.place.items()},
                 "slow_zone": self.slow_zone,
                 "emergency": self.emergency,
                 "obstacle": self.obstacle,

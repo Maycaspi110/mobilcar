@@ -177,3 +177,50 @@ def test_sim_slows_at_the_bumps_and_backs_up_for_an_obstacle():
     _drive(sim, 1.5)
     assert sim.car.state == "DRIVING" and sim.car.v > 100
     assert sim.render(1.0).shape == (780, 580, 3)
+
+
+def test_fixed_places_red_stops_at_the_line_and_the_pedestrian_waits_for_the_car():
+    # 28-12: with the car's place on the map known, the light and the pedestrian are in their places
+    t = [0.0]
+    city = CityState(CityConfig(), clock=lambda: t[0])
+    far = {"stop_cm": 150.0, "cross_cm": 150.0, "sure": 1.0}
+    city.apply(50.0, 15.0, place=far)
+    city.command("red")
+    assert city.apply(50.0, 15.0, place=far)[1] == 15.0                       # far from the stop line: drives
+    assert city.apply(50.0, 15.0, place={**far, "stop_cm": 60.0})[1] == 13.0  # near: slower
+    assert city.apply(50.0, 15.0, place={**far, "stop_cm": 20.0})[1:] == (0.0, "red light: stopped at the stop line")
+    assert city.apply(50.0, 15.0)[1] == 0.0                                   # place not known: stops at once
+    city.command("green")
+    city.apply(50.0, 15.0, place=far)                                         # the place is known again
+    city.command("pedestrian")
+    assert city.status()["pedestrian_waiting"] and city.status()["pedestrian_s"] == 0.0
+    assert city.apply(50.0, 15.0, place={**far, "cross_cm": 80.0})[1] == 15.0  # he waits at the zebra
+    t[0] += 1.0
+    assert city.apply(50.0, 15.0, place={**far, "cross_cm": 40.0})[1] == 15.0  # the car is near: he starts
+    assert city.status()["pedestrian_s"] > 0
+    assert city.apply(50.0, 15.0, place={**far, "cross_cm": 20.0})[1:] == (0.0, "pedestrian crossing")
+    t[0] += 5.0
+    assert city.apply(50.0, 15.0, place={**far, "cross_cm": 20.0})[1] == 15.0  # crossed: on again
+
+
+def test_the_map_finds_the_car_from_its_turns():
+    # driving the drawn road at 17 cm/s (told 15: the speed is not exact), the camera's turn = the road's turn
+    import math
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools.city_sim import Track
+    from tools.city_view import CarLocator
+    tr = Track()
+    loc = CarLocator(tr)
+    true_i, dt = 300.0, 0.05
+    for k in range(int(25 / dt)):
+        step = -17.0 * dt * loc.pts_cm                                   # driving the -1 way round
+        a0 = loc.A[int(true_i) % loc.n]
+        true_i = (true_i + step) % loc.n
+        turn = loc.A[int(true_i) % loc.n] - a0                            # + = right on the map, driving +1
+        turn = math.remainder(turn, 2 * math.pi)
+        loc.update(k * dt, 50.0, 15.0, 15.0, yaw=-turn)                   # the camera's yaw: + = left
+    i, sure = loc.estimate()
+    gap = min(abs(i - true_i), loc.n - abs(i - true_i)) / loc.pts_cm
+    assert loc.direction == -1 and sure > 0.35 and gap < 15.0, (loc.direction, sure, gap)

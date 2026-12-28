@@ -34,6 +34,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(ROOT / "vendor/asg4")]
 
 from mobilcar import asg_engine, demo17, pipeline
 from mobilcar.config import load_config
+from mobilcar.obstacle_detector import BoardObstacleDetector
 from mobilcar.room_map import RoomMapDrive
 
 from tools.pink30.enhancer import EnhanceResult, PinkBoardEnhancer
@@ -83,6 +84,11 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         self.obstacle_detector = self.avoider = None
         self.obstacle_list: list = []
         self._obs_size = (1, 1)
+        self._room = None
+        self.city_place = None          # the stop line / zebra ahead (cm), when the map knows where the car is
+        self.city_script: list[tuple[float, str]] = []   # offline tests: (run time s, city command)
+        self.replay_speed: float | None = None           # offline: the recorded speed (the map follows the video)
+        self.city_trace: list[tuple] = []
         if obstacles:
             from mobilcar.avoid import AvoidConfig, ObstacleAvoider
             from mobilcar.obstacle_detector import BoardObstacleDetector
@@ -203,9 +209,12 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         frame_dt = 0.0 if self._t_prev is None else max(0.0, min(0.2, t - self._t_prev))
         self._t_prev = t
         if self.city is not None:
+            while self.city_script and t >= self.city_script[0][0]:       # --city-script (offline tests)
+                self.city.command(self.city_script.pop(0)[1])
             w0, v0 = float(res.command.wheel), float(res.command.speed)
             note = self.avoider.reason if self.avoider is not None else ""
-            _, v, self.city_reason = self.city.apply(w0, v0, res.command.state, note)
+            self.city_place = self.city_view.places() if self.city_view is not None else None
+            _, v, self.city_reason = self.city.apply(w0, v0, res.command.state, note, self.city_place)
             if self.avoider is not None and self.avoider.state == "BYPASS" and v != v0:
                 if v == 0.0:
                     self.avoider.pause(frame_dt)                      # stopped half way round: the plan waits
@@ -215,17 +224,26 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                 res.command.speed = float(v)
                 self._base_pipe._set_history(t, speed=float(v))     # the delay model replays what is sent
                 res.detection.source += "/city"
+            if self.replay_speed is not None:
+                pl = self.city_place
+                self.city_trace.append((round(t, 2), self.city.status()["light"], round(float(res.command.speed), 1),
+                                        self.city_reason, None if pl is None else round(pl["stop_cm"]),
+                                        None if pl is None else round(pl["cross_cm"])))
 
         if self.city_view is not None:
-            sp = float(res.command.speed)
+            sp = float(res.command.speed) if self.replay_speed is None else self.replay_speed
             v_cm = self.avoider._v(max(sp, 6.0)) if self.avoider is not None else 18.0 * max(0.0, sp - 5.0) / 10.0
             if sp <= 5.0 and sp >= 0.0:
                 v_cm = 0.0
             av = self.avoider
+            if self._room is None:
+                from mobilcar.room_map import RoomHeading
+                self._room = RoomHeading(top=165)              # the car's turn from the room (the map follows it)
+            yaw = self._room.update(orig_frame)
             self.city_view.update(t, float(res.command.wheel), sp, v_cm, self.obstacle_list,
                                   av.state if av is not None else "DRIVE",
                                   (self.city_reason or (av.reason if av is not None else "")),
-                                  av.plan if av is not None else None)
+                                  av.plan if av is not None else None, yaw=yaw)
 
         # 3) Feed display-only Map 19 (runs in background thread in live mode; zero steering effect)
         if self.mapped is not None:
@@ -327,13 +345,75 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             self._messages(out)
         return out
 
+    @staticmethod
+    def _person(out: np.ndarray, x: int, base: int, tall: int, walking: bool = True) -> None:
+        """A walking (or standing) person, feet at (x, base), `tall` px high."""
+        u = max(1.0, tall / 10.0)                                    # one tenth of the person
+        ph = time.monotonic() * 7.0
+        sw, arm = (math.sin(ph) * 1.3 * u, math.sin(ph) * 1.1 * u) if walking else (0.4 * u, 0.3 * u)
+        cv2.ellipse(out, (x, base + int(0.3 * u)), (int(2.2 * u), max(1, int(0.5 * u))), 0, 0, 360, (30, 30, 30), -1,
+                    cv2.LINE_AA)                                    # a shadow on the road
+        hip = (x, int(base - 4.6 * u))
+        for s_, c_ in ((sw, (70, 55, 45)), (-sw, (55, 42, 35))):    # legs (dark trousers) and shoes
+            knee = (int(x + s_ * 0.55), int(base - 2.3 * u))
+            foot = (int(x + s_), base)
+            cv2.line(out, hip, knee, c_, max(2, int(0.75 * u)), cv2.LINE_AA)
+            cv2.line(out, knee, foot, c_, max(2, int(0.7 * u)), cv2.LINE_AA)
+            cv2.line(out, foot, (foot[0] + int(0.7 * u), foot[1]), (25, 25, 25), max(2, int(0.45 * u)), cv2.LINE_AA)
+        sh = (x, int(base - 7.6 * u))
+        body = np.array([(x - 1.0 * u, sh[1]), (x + 1.0 * u, sh[1]), (x + 0.8 * u, hip[1]),
+                         (x - 0.8 * u, hip[1])], np.int32)
+        for s_ in (-arm, arm):                                     # arms
+            cv2.line(out, (x, sh[1] + int(0.4 * u)), (int(x + s_), int(sh[1] + 2.8 * u)), (175, 95, 40),
+                     max(2, int(0.5 * u)), cv2.LINE_AA)
+        cv2.fillPoly(out, [body], (190, 110, 45), cv2.LINE_AA)        # a blue jacket
+        cv2.circle(out, (x, int(sh[1] - 1.1 * u)), max(3, int(0.95 * u)), (150, 185, 225), -1, cv2.LINE_AA)
+        cv2.ellipse(out, (x, int(sh[1] - 1.4 * u)), (max(3, int(0.98 * u)), max(2, int(0.7 * u))), 0, 180, 360,
+                    (40, 30, 25), -1, cv2.LINE_AA)                  # hair
+
+    @staticmethod
+    def _signal(out: np.ndarray, px: int, top: int, bw: int, bh: int, pole_to: int, light: str) -> None:
+        """A traffic light: a pole down to row pole_to, a housing with visors, the lit lamp glowing."""
+        cv2.line(out, (px, top + bh), (px, pole_to), (75, 75, 80), max(2, bw // 6), cv2.LINE_AA)
+        cv2.rectangle(out, (px - bw // 2 - 2, top - 2), (px + bw // 2 + 2, top + bh + 2), (90, 90, 95), -1, cv2.LINE_AA)
+        cv2.rectangle(out, (px - bw // 2, top), (px + bw // 2, top + bh), (22, 22, 25), -1, cv2.LINE_AA)
+        colours = {"red": (54, 67, 244), "yellow": (36, 180, 250), "green": (90, 200, 70)}
+        r = max(2, int(bh / 8.0))
+        for k_, name in enumerate(("red", "yellow", "green")):
+            c_ = (px, top + int(bh * (0.18 + 0.32 * k_)))
+            if light == name:
+                glow = out.copy()
+                cv2.circle(glow, c_, int(r * 2.2), colours[name], -1, cv2.LINE_AA)
+                cv2.addWeighted(glow, 0.35, out, 0.65, 0, dst=out)
+                cv2.circle(out, c_, r, colours[name], -1, cv2.LINE_AA)
+                cv2.circle(out, (c_[0] - r // 3, c_[1] - r // 3), max(1, r // 3), (235, 235, 235), -1, cv2.LINE_AA)
+            else:
+                cv2.circle(out, c_, r, (55, 55, 60), -1, cv2.LINE_AA)
+            cv2.ellipse(out, c_, (r + 2, r + 2), 0, 200, 340, (10, 10, 12), 2, cv2.LINE_AA)   # visor
+
+    def _to_picture(self, xy, h: int, w: int, up_cm: float = 0.0):
+        """A point of the map (px), up_cm above the board, in the camera picture (x, y), or None if behind / too
+        near (the camera model of BoardObstacleDetector: 3.2 cm high, focal 143.4 px of 320, horizon row 96)."""
+        fwd, lat = self.city_view.car_frame(xy)
+        if fwd < 3.0:
+            return None
+        d = BoardObstacleDetector
+        x = (d.W / 2 + lat * d.FOCAL / fwd) * w / d.W
+        y = (d.HORIZON_ROW + (d.CAM_H - up_cm) * d.FOCAL / fwd) * h / d.H
+        return int(x), int(y), fwd
+
     def _draw_city(self, image: np.ndarray) -> np.ndarray:
-        """In the camera picture (on the laptop only): the city's traffic light by the road, a stop line on red,
-        and a pedestrian crossing in front of the car on the zebra, so the city's events are seen where they are."""
+        """In the camera picture (on the laptop only): the city's traffic light, the stop line and the pedestrian.
+        When the map knows where the car is they stand in their places on the board (the light by the stop line,
+        the pedestrian on the zebra crossing) and come nearer as the car does; otherwise as signs by the road."""
         out = image.copy()
         h, w = out.shape[:2]
         st = self.city.status()
         light = st["light"]
+        if self.city_place is not None and self.city_view is not None:
+            self._draw_city_placed(out, st, light)
+            self._messages(out)
+            return out
         # the pedestrian: a zebra on the road ahead and a person walking across it, left to right
         if st["pedestrian_s"] > 0:
             layer = out.copy()
@@ -345,57 +425,64 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                                  (xb - 0.03 * w, y1)], np.int32)
                 cv2.fillPoly(layer, [poly], (240, 240, 240), cv2.LINE_AA)
             cv2.addWeighted(layer, 0.75, out, 0.25, 0, dst=out)
-            x = int((0.14 + 0.62 * k) * w)                              # stays left of the traffic light
-            base, tall = int(0.665 * h), int(0.26 * h)
-            u = tall / 10.0                                              # one tenth of the person
-            ph = time.monotonic() * 7.0
-            sw, arm = math.sin(ph) * 1.3 * u, math.sin(ph) * 1.1 * u
-            cv2.ellipse(out, (x, base + int(0.3 * u)), (int(2.2 * u), int(0.5 * u)), 0, 0, 360, (30, 30, 30), -1,
-                        cv2.LINE_AA)                                    # a shadow on the road
-            hip = (x, int(base - 4.6 * u))
-            for s_, c_ in ((sw, (70, 55, 45)), (-sw, (55, 42, 35))):    # legs (dark trousers) and shoes
-                knee = (int(x + s_ * 0.55), int(base - 2.3 * u))
-                foot = (int(x + s_), base)
-                cv2.line(out, hip, knee, c_, max(3, int(0.75 * u)), cv2.LINE_AA)
-                cv2.line(out, knee, foot, c_, max(3, int(0.7 * u)), cv2.LINE_AA)
-                cv2.line(out, foot, (foot[0] + int(0.7 * u), foot[1]), (25, 25, 25), max(3, int(0.45 * u)), cv2.LINE_AA)
-            sh = (x, int(base - 7.6 * u))
-            body = np.array([(x - 1.0 * u, sh[1]), (x + 1.0 * u, sh[1]), (x + 0.8 * u, hip[1]),
-                             (x - 0.8 * u, hip[1])], np.int32)
-            for s_ in (-arm, arm):                                     # arms
-                cv2.line(out, (x, sh[1] + int(0.4 * u)), (int(x + s_), int(sh[1] + 2.8 * u)), (175, 95, 40),
-                         max(3, int(0.5 * u)), cv2.LINE_AA)
-            cv2.fillPoly(out, [body], (190, 110, 45), cv2.LINE_AA)        # a blue jacket
-            cv2.circle(out, (x, int(sh[1] - 1.1 * u)), max(4, int(0.95 * u)), (150, 185, 225), -1, cv2.LINE_AA)
-            cv2.ellipse(out, (x, int(sh[1] - 1.4 * u)), (max(4, int(0.98 * u)), max(3, int(0.7 * u))), 0, 180, 360,
-                        (40, 30, 25), -1, cv2.LINE_AA)                  # hair
+            self._person(out, int((0.14 + 0.62 * k) * w), int(0.665 * h), int(0.26 * h))
         # a red light: the stop line across the road
         if light == "red":
             layer = out.copy()
             cv2.line(layer, (int(0.22 * w), int(0.73 * h)), (int(0.78 * w), int(0.73 * h)), (250, 250, 250),
                      int(0.022 * h), cv2.LINE_AA)
             cv2.addWeighted(layer, 0.85, out, 0.15, 0, dst=out)
-        # the traffic light by the right side of the road: a pole, a housing with visors, the lit lamp glowing
-        px, top = int(0.93 * w), int(0.46 * h)
-        bw, bh = int(0.052 * w), int(0.22 * h)
-        cv2.line(out, (px, top + bh), (px, int(0.80 * h)), (75, 75, 80), max(3, int(0.009 * w)), cv2.LINE_AA)
-        cv2.rectangle(out, (px - bw // 2 - 2, top - 2), (px + bw // 2 + 2, top + bh + 2), (90, 90, 95), -1, cv2.LINE_AA)
-        cv2.rectangle(out, (px - bw // 2, top), (px + bw // 2, top + bh), (22, 22, 25), -1, cv2.LINE_AA)
-        colours = {"red": (54, 67, 244), "yellow": (36, 180, 250), "green": (90, 200, 70)}
-        r = int(bh / 8.0)
-        for k_, name in enumerate(("red", "yellow", "green")):
-            c_ = (px, top + int(bh * (0.18 + 0.32 * k_)))
-            if light == name:
-                glow = out.copy()
-                cv2.circle(glow, c_, int(r * 2.2), colours[name], -1, cv2.LINE_AA)
-                cv2.addWeighted(glow, 0.35, out, 0.65, 0, dst=out)
-                cv2.circle(out, c_, r, colours[name], -1, cv2.LINE_AA)
-                cv2.circle(out, (c_[0] - r // 3, c_[1] - r // 3), max(1, r // 3), (235, 235, 235), -1, cv2.LINE_AA)
-            else:
-                cv2.circle(out, c_, r, (55, 55, 60), -1, cv2.LINE_AA)
-            cv2.ellipse(out, c_, (r + 3, r + 3), 0, 200, 340, (10, 10, 12), 3, cv2.LINE_AA)   # visor
+        # the traffic light by the right side of the road
+        self._signal(out, int(0.93 * w), int(0.46 * h), int(0.052 * w), int(0.22 * h), int(0.80 * h), light)
         self._messages(out)
         return out
+
+    def _draw_city_placed(self, out: np.ndarray, st: dict, light: str) -> None:
+        h, w = out.shape[:2]
+        view = self.city_view
+        from tools.city_sim import LANE
+
+        # the zebra crossing: white bars along the road, across its whole width
+        c, ta, na = view.crossing()
+        layer = out.copy()
+        drawn = False
+        for j in np.arange(-LANE + 6, LANE - 3, 12.0):
+            q = c + na * j
+            corners = [q - ta * 10 - na * 3, q + ta * 10 - na * 3, q + ta * 10 + na * 3, q - ta * 10 + na * 3]
+            pts = [self._to_picture(v, h, w) for v in corners]
+            if all(p is not None and p[2] < 90 for p in pts):
+                cv2.fillPoly(layer, [np.array([p[:2] for p in pts], np.int32)], (240, 240, 240), cv2.LINE_AA)
+                drawn = True
+        if drawn:
+            cv2.addWeighted(layer, 0.75, out, 0.25, 0, dst=out)
+        # the pedestrian: waiting beside the road at the zebra, then walking across it
+        walking = st["pedestrian_s"] > 0
+        if walking or st.get("pedestrian_waiting"):
+            k = 1.0 - st["pedestrian_s"] / max(self.city.cfg.pedestrian_s, 0.1) if walking else 0.0
+            q = c + na * (LANE + 20) * (1 - 2 * k)
+            p = self._to_picture(q, h, w)
+            top = self._to_picture(q, h, w, up_cm=8.0)                # a person ~8 cm tall (the car's scale)
+            if p is not None and top is not None and 7.0 <= p[2] < 120:   # nearer: under the camera, not drawn
+                self._person(out, p[0], min(h - 4, p[1]), min(int(0.45 * h), max(8, p[1] - top[1])), walking)
+        # the stop line, white across the road (always there, as on the map)
+        a, b = view.stop_line()
+        pa, pb = self._to_picture(a, h, w), self._to_picture(b, h, w)
+        if pa is not None and pb is not None and max(pa[2], pb[2]) < 90:
+            layer = out.copy()
+            th = max(2, int(1.0 * BoardObstacleDetector.FOCAL / pa[2] * h / BoardObstacleDetector.H))
+            cv2.line(layer, pa[:2], pb[:2], (250, 250, 250), th, cv2.LINE_AA)
+            cv2.addWeighted(layer, 0.85, out, 0.15, 0, dst=out)
+        # the traffic light on its post by the stop line (the map's light_xy), its size by the distance
+        lx, ly = view.tr.light_xy
+        base = self._to_picture((lx, ly), h, w)
+        if base is not None and base[2] < 150 and -0.2 * w < base[0] < 1.2 * w:
+            px_cm = BoardObstacleDetector.FOCAL / base[2] * w / BoardObstacleDetector.W
+            top = self._to_picture((lx, ly), h, w, up_cm=13.0)
+            bw, bh = max(6, int(2.4 * px_cm)), max(14, int(5.6 * px_cm))
+            self._signal(out, base[0], top[1], bw, bh, base[1], light)
+        else:                                                          # not in sight: a small sign at the edge
+            self._signal(out, int(0.96 * w), int(0.52 * h), int(0.03 * w), int(0.12 * h), int(0.66 * h), light)
+
 
     def redraw(self, frame, prev):
         out = self._base_pipe.redraw(frame, prev)
@@ -517,9 +604,12 @@ def run_offline(
     obstacles: bool = False,
     go_around: bool = False,
     city_view=None,
+    city_script: list[tuple[float, str]] | None = None,
 ) -> Path:
     """Replay an existing recorded run synchronously through Demo 30.
-    realtime: play it at the recording's own pace (for watching the city app without the car)."""
+    realtime: play it at the recording's own pace (for watching the city app without the car).
+    city_script: [(run time s, city command)] pressed by themselves (tests); the city's trace -> city_trace.csv.
+    The map moves by the RECORDED speed (the video shows how the car really moved, not what this replay sends)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     _install_demo9(cfg_path)
     cfg = load_config(cfg_path)
@@ -541,6 +631,8 @@ def run_offline(
         go_around=go_around,
         city_view=city_view,
     )
+    if city_script:
+        d30.city_script = sorted(city_script)
     if city_app is not None:
         render_overlay = True                                   # the app shows the overlay
 
@@ -549,7 +641,7 @@ def run_offline(
     if csv_path.exists():
         with csv_path.open() as f:
             for r in csv.DictReader(f):
-                rows[int(r["frame"])] = (float(r["time"]), int(r["processed"]))
+                rows[int(r["frame"])] = (float(r["time"]), int(r["processed"]), float(r["speed"]))
 
     cap = cv2.VideoCapture(str(run_dir / "original.mp4"))
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
@@ -568,6 +660,7 @@ def run_offline(
                 idx += 1
                 continue
             t = rows[idx][0]
+            d30.replay_speed = rows[idx][2]
         else:
             t = idx / fps
         if realtime:
@@ -584,6 +677,11 @@ def run_offline(
     if writer is not None:
         writer.release()
     d30.close_and_save(out_dir)
+    if d30.city_trace and city_script:
+        with (out_dir / "city_trace.csv").open("w", newline="") as f:
+            wr = csv.writer(f)
+            wr.writerow(["time", "light", "speed", "reason", "stop_cm", "cross_cm"])
+            wr.writerows(d30.city_trace)
     return out_dir
 
 
@@ -612,6 +710,7 @@ def main() -> None:
                          "traffic-control app on http://localhost:<--city-port>")
     ap.add_argument("--city-port", type=int, default=8010)
     ap.add_argument("--realtime", action="store_true", help="offline --video: play at the recording's own pace")
+    ap.add_argument("--city-script", default="", help="offline --video --city: e.g. 22:pedestrian,40:red,52:green")
     ap.add_argument("--obstacles", action="store_true",
                     help="final project: any object on the road in front of the car -> slow when it is seen, stop "
                          "before it (a short brake) and wait until it is taken away (mobilcar/avoid.py); turns "
@@ -655,6 +754,8 @@ def main() -> None:
             obstacles=args.obstacles,
             go_around=args.go_around,
             city_view=city_view,
+            city_script=[(float(a), b) for a, b in (x.split(":") for x in args.city_script.split(","))]
+            if args.city_script else None,
         )
         print(f"Demo 30 offline results saved to {out}")
         return

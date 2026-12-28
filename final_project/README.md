@@ -187,6 +187,38 @@ the object 0 / 1.5 / 3 cm off the middle either way). It stops 2.6-5.5 cm before
   where the car really is** (e.g. at the start), and "Direction" switches the way it drives.
 - `go.py city-try` / `obstacles-try`: the same screen on a recording (no car); `go.py city-sim`: the map only.
 
+### 28-12 evening: after the run 18:47 (`outputs/run_20261228_184706`)
+What went wrong: the car hit the headphones case, did not slow down for it, went round it off the board, the
+traffic light and the pedestrian were not in fixed places, the map did not follow the car, and the camera opened
+twice (a window and the app).
+- **Seeing the case.** (1) It stood where the car was going in a right bend, outside the straight strip the
+  detector looked at: the strip now bends with the steering (`BoardObstacleDetector.path_centre`, the car's arc at
+  full lock 12.5 / 14.6 cm). (2) Close up the round case has no flat base: a second test finds a **bite out of the
+  board** (where the board's end comes nearer than round it; things behind the board's far edge take no bite; a
+  bite of pale bright board = board cut off by a thick line, not a thing). On the 18:47 recording it now stops at
+  16 cm on the first approach (it hit the case before) and stops on the second; on 8 recordings the stops for
+  nothing stayed about as before (about one more per run; most new ones are real things: a phone, a cable, a hand).
+- **Going round only inside the track.** Beside the object the detector finds the track's edges (the first solid
+  painted line, or where the board ends: `road_edges`); the plan keeps the car's whole body inside them (with
+  room for a car that turns tighter than planned), backing up to fix the angle if needed, and **waits** when there
+  is no room. Closed-loop simulation (`tests/sim_bypass.py`, 54 cases of delay / speed / turning errors): never
+  touches the object, never over the line, back in its lane. The speed is now measured across the slow-down on
+  the way in (it was not, and a faster car swung out further than planned).
+- **Slower:** `go.py city` drives at 14.5 (was 16), 13 near an object.
+- **The camera only in the app:** no second window; a **Finish drive** button in the app stops and saves the run.
+- **The map follows the car** (`CarLocator`): the camera measures every turn of the car from the room above the
+  board (`RoomHeading`, the live track map's), and the last 1.5 m of turns are matched to the drawn road's,
+  both directions at once and a few travel scales. On recording 16:19 the bottles (in one place on the board)
+  came out in the same place on the map every lap, within about 10-15 cm, for 90 s; it found the direction by
+  itself. A click on the map still corrects it.
+- **Fixed places:** when the map is sure where the car is, a red light stops it **at the stop line** (slower from
+  80 cm before), and a pedestrian **waits at the zebra crossing** until the car is 45 cm away, then crosses
+  while the car waits before the crossing. In the camera picture the light, the stop line, the zebra and the
+  pedestrian are drawn **where they are on the board** (they come nearer as the car drives). When the map is not
+  sure, it is as before (stops at once; drawn as signs by the road).
+- Offline test: `drive.py --video RUN --city --city-script 30:pedestrian,50:red,64:green` (the map follows the
+  recorded speeds; the trace goes to `city_trace.csv`).
+
 ### Recordings used (manual driving, `python go.py`, press **Rec** on the page)
 - `outputs/web_manual_20261228_144409`: a red bottle, a white box, a cottage-cheese cup, an earbuds case;
 - `outputs/web_manual_20261228_143911`: the clean board.
