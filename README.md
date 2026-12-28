@@ -1,5 +1,7 @@
 # mobilcar: autonomous FPV RC car (Ex4: The Amazing Race)
 
+> **Branch `The-finel-project`:** the final project, the car in a small city. Goal, stages and results: [final_project/README.md](final_project/README.md).
+
 A laptop watches the live video of a mini RC car, finds the lane, and steers the car around the track with no human in the loop.
 
 **The Golden Demo** (side camera, with the car's own camera in the top-right corner):
