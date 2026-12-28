@@ -223,3 +223,14 @@ twice (a window and the app).
 - `outputs/web_manual_20261228_144409`: a red bottle, a white box, a cottage-cheese cup, an earbuds case;
 - `outputs/web_manual_20261228_143911`: the clean board.
 
+
+## 28-12 night: after the run 20:48
+
+- **It stopped by the headphones case and waited 45 s.** The camera saw only a small piece of the case's base, so the
+  plan thought there was no room. Now the object's width includes the columns beside it where the board ends near
+  (the rest of the case), and the road may be used up to half the car over the solid line and 1 cm from the board end.
+  On the 20:48 video, 16 of the 20 stop frames now have a way round (reverse first, then round it). It still stops
+  at least 2 cm before (tests/test_avoid.py).
+- **No summary window at the end** of an obstacles / city run (the Wi-Fi windows stay).
+- **The map car:** it moves only as far as the car drove, with a distance scale learned from the camera's turns
+  (on 20:48: 1.3), and comes to the best guess slowly when the map is sure, so it does not race ahead.

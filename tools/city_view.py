@@ -32,7 +32,8 @@ class CarLocator:
 
     EVERY_CM = 5.0                       # a match every this many cm driven
     STEP_CM, SPAN_CM, MIN_CM = 5.0, 150.0, 60.0   # the measured heading every 5 cm over the last 1.5 m (>= 0.6 m)
-    SCALES = (0.8, 0.9, 1.0, 1.12, 1.25)          # the real distance / the one from the speed sent
+    SCALES = (0.8, 0.9, 1.0, 1.12, 1.25)          # the real distance / the one from the speed sent (x self.scale)
+    SCALE_FIT, SCALE_RATE, SCALE_LIM = 0.03, 0.25, (0.45, 1.6)   # learn it from clear fits only, a bit each time
     TAU = 0.04                                    # the fit's cost -> likelihood: exp(-cost / TAU)
 
     def __init__(self, track: Track, direction: int = -1):
@@ -59,6 +60,8 @@ class CarLocator:
         self.straight = 46.0
         self.uses_camera = False
         self.fit = 1.0
+        self.scale = 1.0                                             # learned: the drawn cm per cm from the speed
+        self.trav = 0.0                                              # points moved in all (the map car moves so)
         self._t = None
         self._last_upd = -1.0
 
@@ -95,7 +98,8 @@ class CarLocator:
         self._t = t
         with self.lock:
             ds = v_cm_s * dt
-            sh = ds * self.pts_cm
+            sh = ds * self.scale * self.pts_cm                       # 28-12 20:48: the map ran ahead of the car
+            self.trav += sh
             for d in (1, -1):
                 if sh:
                     x = d * sh
@@ -138,6 +142,7 @@ class CarLocator:
         for d in (1, -1):
             cs = []
             for sc in self.SCALES:
+                sc = sc * self.scale
                 j = np.arange(self.n)[:, None] - d * np.round(sc * u[None, :] * self.pts_cm).astype(int)
                 wrap = np.floor_divide(j, self.n)
                 road = (self.A[j % self.n] + self.total * wrap) - self.A[:, None]   # then - now, per point
@@ -148,8 +153,11 @@ class CarLocator:
             cost[d] = c
             k = int(np.argmin(c))
             if best is None or c[k] < best[0]:
-                best = (float(c[k]), d, k)
+                best = (float(c[k]), d, k, int(np.argmin([x[k] for x in cs])))
         self.fit = best[0]
+        if best[0] < self.SCALE_FIT and span >= self.SPAN_CM * 0.8:   # a clear fit: how far did the car really go
+            sc = self.SCALES[best[3]]
+            self.scale = float(np.clip(self.scale * sc ** self.SCALE_RATE, *self.SCALE_LIM))
         for d in (1, -1):
             like = np.exp(-cost[d] / self.TAU)
             ev = float(np.sum(self.belief[d] * like))
@@ -198,6 +206,7 @@ class CityView:
         self._lock = threading.Lock()
         self.info = {"obstacles": [], "state": "DRIVE", "reason": "", "plan": None, "speed": 0.0, "wheel": 50.0}
         self._shown: float | None = None
+        self._trav = 0.0                     # the locator's travel at the last picture
         self._ped_t0 = None
 
     # ---------------------------------------------------------------- from the drive loop
@@ -271,12 +280,21 @@ class CityView:
         with self._lock:
             info = dict(self.info)
         est, sure = self.loc.estimate()
+        m = self.loc.n
+        trav = self.loc.trav
+        step, self._trav = trav - self._trav, trav
         if self._shown is None:
             self._shown = float(est)
-        m = self.loc.n
+        # 28-12 20:48 the map car ran ahead: it chased every new guess. Now it moves only as far as the car drove
+        # (the speed sent x the learned scale), and when the map is sure it comes nearer to the best point
+        # slowly (a fifth of the way a picture, at most 4 cm), so it never races; a clear new fix far away jumps.
+        self._shown = (self._shown + self.loc.direction * step) % m
         d = (est - self._shown + m / 2) % m - m / 2                          # the shortest way round (points)
-        # glide to it (half the way each picture, ~8 a second); a big change (a new fix) jumps
-        self._shown = float(est) if abs(d) > 120 else (self._shown + 0.5 * d) % m
+        if sure >= 0.8 and abs(d) > 120:
+            self._shown = float(est)
+        elif sure >= self.SURE:
+            lim = 4.0 * self.loc.pts_cm
+            self._shown = (self._shown + float(np.clip(0.2 * d, -lim, lim))) % m
         p, t, n = self._pose(self._shown)
         p = p + n * LANE / 2                                                  # in its (right-hand) lane
 

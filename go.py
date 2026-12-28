@@ -521,7 +521,9 @@ def main() -> None:
                 race[race.index("--label") + 1] = "OBSTACLES - " + race[race.index("--label") + 1]
             run(race, high=True)
             after = newest_run()
-            if after is not None and after != before:
+            if after is not None and after != before and (a.obstacles or a.city):
+                print(f"The run is saved in {after}")   # 28-12: no summary window at the end (May: not needed)
+            elif after is not None and after != before:
                 speak("הריצה נשמרה. הנה הסיכום.")
                 out = subprocess.run([PY, "tools/run_report.py", str(after)], cwd=ROOT,
                                      capture_output=True, text=True).stdout

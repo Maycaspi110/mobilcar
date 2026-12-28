@@ -54,13 +54,13 @@ class AvoidConfig:
     # --- the object, as the camera cannot see all of it (only its base, from the front)
     obj_min_w_cm: float = 7.0   # at least this wide (the earbuds case: ~6)
     obj_depth_cm: float = 7.0   # and this long
-    margin_cm: float = 2.0      # free space kept round it
+    margin_cm: float = 1.5      # free space kept round it
     max_side_cm: float = 18.5   # the car's body never further than this sideways (the road), when no line is seen
     # 28-12 18:47: going round, the car left the board. Now it stays INSIDE the track: the body never crosses the
     # solid line (or the board's edge) the camera sees on that side (BoardObstacle.road_left_cm / road_right_cm),
     # keeping line_gap_cm from it; with no room on either side it waits (it may back up to fix its angle).
     swing_err: float = 1.25
-    line_gap_cm: float = 2.0     # (the speed and the turning radius are not exact: room for the error)
+    line_gap_cm: float = 0.8     # (the speed and the turning radius are not exact: room for the error)
     # --- driving the plan
     speed: float = 15.0         # forward speed while going round (full lock needs ~15: fix 13's lock floor)
     back_speed: float = 45.0    # % of the reverse range (car_link: 0x80 - (deadzone .. asg_reverse_max))
@@ -141,18 +141,29 @@ def _drive(pose, step: Step, c: AvoidConfig, box, ds: float = 1.0):
     return (x, y, psi), hit, (lo, hi)
 
 
-def object_box(dist_cm: float, left_cm: float, right_cm: float, c: AvoidConfig) -> tuple[float, float, float, float]:
-    """The object as a box in the car's frame (rear axle, x forward, y right), with the margin round it."""
-    mid, half = (left_cm + right_cm) / 2, max((right_cm - left_cm) / 2, c.obj_min_w_cm / 2)
+def object_box(dist_cm: float, left_cm: float, right_cm: float, c: AvoidConfig,
+               side: int = 0) -> tuple[float, float, float, float]:
+    """The object as a box in the car's frame (rear axle, x forward, y right), with the margin round it. The
+    camera often sees only a piece of its base: a box narrower than obj_min_w_cm is made wider AWAY from the side
+    it is passed on (side -1 / +1; 0 = both ways), as the side it is passed on is the one it saw."""
     x0 = c.cam_x_cm + dist_cm
-    return (x0 - c.margin_cm, x0 + c.obj_depth_cm + c.margin_cm, mid - half - c.margin_cm, mid + half + c.margin_cm)
+    lo, hi = left_cm, right_cm
+    if hi - lo < c.obj_min_w_cm:
+        if side > 0:
+            lo = hi - c.obj_min_w_cm
+        elif side < 0:
+            hi = lo + c.obj_min_w_cm
+        else:
+            mid = (lo + hi) / 2
+            lo, hi = mid - c.obj_min_w_cm / 2, mid + c.obj_min_w_cm / 2
+    return (x0 - c.margin_cm, x0 + c.obj_depth_cm + c.margin_cm, lo - c.margin_cm, hi + c.margin_cm)
 
 
 def plan_bypass(dist_cm: float, left_cm: float, right_cm: float, side: int, c: AvoidConfig,
                 road: tuple[float, float] | None = None) -> Plan | None:
     """The shortest manoeuvre of the shape above round the object on `side`, or None. road = (left, right) y of the
     track's edges (cm, + = right): the body stays between them."""
-    box = object_box(dist_cm, left_cm, right_cm, c)
+    box = object_box(dist_cm, left_cm, right_cm, c, side)
     lim_l, lim_r = -c.max_side_cm, c.max_side_cm
     if road is not None:
         gap_l = c.line_gap_cm if side < 0 else 0.5          # the wide gap on the side it swings out to
