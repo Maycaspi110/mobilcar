@@ -269,8 +269,31 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         if self.city_app is not None:
             self.city_app.publish(res.overlay)
 
+    @staticmethod
+    def _banner(out: np.ndarray, text: str, colour, y: int) -> None:
+        """One message on a dark rounded strip (it never runs into the lines drawn under it)."""
+        f, sc, th = cv2.FONT_HERSHEY_SIMPLEX, 0.62, 2
+        (tw, tht), _ = cv2.getTextSize(text, f, sc, th)
+        x = 10
+        layer = out.copy()
+        cv2.rectangle(layer, (x - 4, y - tht - 10), (x + tw + 14, y + 8), (20, 20, 24), -1, cv2.LINE_AA)
+        cv2.addWeighted(layer, 0.78, out, 0.22, 0, dst=out)
+        cv2.rectangle(out, (x - 4, y - tht - 10), (x + 2, y + 8), colour, -1)            # a colour tab
+        cv2.putText(out, text, (x + 8, y), f, sc, (245, 245, 245), th, cv2.LINE_AA)
+
+    def _messages(self, out: np.ndarray) -> None:
+        """The city's reason and the avoider's, one under the other, above the debug lines at the bottom."""
+        h = out.shape[0]
+        msgs = []
+        if self.city is not None and self.city_reason:
+            msgs.append((self.city_reason.upper(), (60, 60, 230)))
+        if self.avoider is not None and self.avoider.reason:
+            msgs.append((self.avoider.reason.split(" (")[0].upper()[:48], (40, 165, 245)))   # the plan: on the page
+        for k, (text, col) in enumerate(msgs):
+            self._banner(out, text, col, h - 62 - 34 * k)
+
     def _draw_obstacles(self, image: np.ndarray) -> np.ndarray:
-        """A red box round every object in the path, its distance, and what the car does about it."""
+        """A red box round every object in the path, with its distance."""
         out = image.copy()
         fh, fw = self._obs_size
         sy, sx = out.shape[0] / fh, out.shape[1] / fw
@@ -280,21 +303,26 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             d = max(4.0, o.dist_cm)
             base = int(o.y_base * sy)
             # an object ~5 cm tall standing at its base: its top in the picture (the camera is 3.2 cm high)
-            top = int((det.HORIZON_ROW + (det.CAM_H - 5.0) * det.FOCAL / d) * k)
+            top = max(0, int((det.HORIZON_ROW + (det.CAM_H - 5.0) * det.FOCAL / d) * k))
             cx = (o.x0 + o.x1) / 2 * sx
             half = max((o.x1 - o.x0) * sx / 2, 2.5 * det.FOCAL / d * k)   # at least ~5 cm wide
             x0, x1 = int(cx - half), int(cx + half)
-            thick = 4 if o.near else 2
-            cv2.rectangle(out, (x0, max(0, top)), (x1, base), (0, 0, 255), thick, cv2.LINE_AA)
-            label = f"OBJECT {o.dist_cm:.0f} cm" + (" - STOP" if o.near else "")
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-            ly = max(th + 6, top - 6)
-            cv2.rectangle(out, (x0, ly - th - 6), (x0 + tw + 8, ly + 4), (0, 0, 255), -1)
-            cv2.putText(out, label, (x0 + 4, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
-        av = self.avoider
-        if av.reason:
-            cv2.putText(out, av.reason.upper()[:60], (10, out.shape[0] - 75), cv2.FONT_HERSHEY_SIMPLEX, 0.65,
-                        (0, 0, 255), 2, cv2.LINE_AA)
+            col = (40, 40, 235)
+            layer = out.copy()
+            cv2.rectangle(layer, (x0, top), (x1, base), col, -1)
+            cv2.addWeighted(layer, 0.12, out, 0.88, 0, dst=out)            # a light red tint inside
+            cv2.rectangle(out, (x0, top), (x1, base), col, 4 if o.near else 2, cv2.LINE_AA)
+            for cxx, cyy, dx, dy in ((x0, top, 1, 1), (x1, top, -1, 1), (x0, base, 1, -1), (x1, base, -1, -1)):
+                cv2.line(out, (cxx, cyy), (cxx + 16 * dx, cyy), col, 6)       # corner marks
+                cv2.line(out, (cxx, cyy), (cxx, cyy + 16 * dy), col, 6)
+            label = f"OBJECT  {o.dist_cm:.0f} cm" + ("  STOP" if o.near else "")
+            f, sc = cv2.FONT_HERSHEY_SIMPLEX, 0.55
+            (tw, th), _ = cv2.getTextSize(label, f, sc, 2)
+            ly = top - 8 if top - th - 12 > 0 else min(out.shape[0] - 6, top + th + 12)
+            cv2.rectangle(out, (x0, ly - th - 7), (x0 + tw + 12, ly + 5), col, -1, cv2.LINE_AA)
+            cv2.putText(out, label, (x0 + 6, ly), f, sc, (255, 255, 255), 2, cv2.LINE_AA)
+        if self.city is None:
+            self._messages(out)
         return out
 
     def _draw_city(self, image: np.ndarray) -> np.ndarray:
@@ -304,50 +332,67 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         h, w = out.shape[:2]
         st = self.city.status()
         light = st["light"]
-        layer = out.copy()
-        # the pedestrian: a zebra on the road ahead and a figure walking across it, left to right
+        # the pedestrian: a zebra on the road ahead and a person walking across it, left to right
         if st["pedestrian_s"] > 0:
+            layer = out.copy()
             k = 1.0 - st["pedestrian_s"] / max(self.city.cfg.pedestrian_s, 0.1)
             y0, y1 = int(0.60 * h), int(0.70 * h)
             for j in range(-3, 4):
                 xa, xb = w / 2 + j * 0.07 * w, w / 2 + j * 0.10 * w        # wider near the car
                 poly = np.array([(xa - 0.022 * w, y0), (xa + 0.022 * w, y0), (xb + 0.03 * w, y1),
                                  (xb - 0.03 * w, y1)], np.int32)
-                cv2.fillPoly(layer, [poly], (245, 245, 245), cv2.LINE_AA)
-            x = int((0.12 + 0.76 * k) * w)
-            base, tall = int(0.66 * h), int(0.34 * h)
-            col = (40, 40, 40)
-            head = (x, base - tall + int(0.05 * h))
-            cv2.circle(layer, head, int(0.045 * h), (60, 120, 200), -1, cv2.LINE_AA)
-            hip = (x, base - int(0.13 * h))
-            neck = (x, head[1] + int(0.05 * h))
-            cv2.line(layer, neck, hip, (200, 90, 40), int(0.045 * h), cv2.LINE_AA)       # body (a blue shirt)
-            sw = int(0.05 * h * math.sin(time.monotonic() * 9))
-            for s_ in (sw, -sw):
-                cv2.line(layer, hip, (x + s_, base), col, int(0.022 * h), cv2.LINE_AA)    # legs
-                cv2.line(layer, (x, neck[1] + 6), (x - s_, hip[1] - int(0.02 * h)), col, int(0.016 * h), cv2.LINE_AA)
-            cv2.putText(layer, "PEDESTRIAN", (x - 60, base + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255),
-                        2, cv2.LINE_AA)
+                cv2.fillPoly(layer, [poly], (240, 240, 240), cv2.LINE_AA)
+            cv2.addWeighted(layer, 0.75, out, 0.25, 0, dst=out)
+            x = int((0.14 + 0.62 * k) * w)                              # stays left of the traffic light
+            base, tall = int(0.665 * h), int(0.26 * h)
+            u = tall / 10.0                                              # one tenth of the person
+            ph = time.monotonic() * 7.0
+            sw, arm = math.sin(ph) * 1.3 * u, math.sin(ph) * 1.1 * u
+            cv2.ellipse(out, (x, base + int(0.3 * u)), (int(2.2 * u), int(0.5 * u)), 0, 0, 360, (30, 30, 30), -1,
+                        cv2.LINE_AA)                                    # a shadow on the road
+            hip = (x, int(base - 4.6 * u))
+            for s_, c_ in ((sw, (70, 55, 45)), (-sw, (55, 42, 35))):    # legs (dark trousers) and shoes
+                knee = (int(x + s_ * 0.55), int(base - 2.3 * u))
+                foot = (int(x + s_), base)
+                cv2.line(out, hip, knee, c_, max(3, int(0.75 * u)), cv2.LINE_AA)
+                cv2.line(out, knee, foot, c_, max(3, int(0.7 * u)), cv2.LINE_AA)
+                cv2.line(out, foot, (foot[0] + int(0.7 * u), foot[1]), (25, 25, 25), max(3, int(0.45 * u)), cv2.LINE_AA)
+            sh = (x, int(base - 7.6 * u))
+            body = np.array([(x - 1.0 * u, sh[1]), (x + 1.0 * u, sh[1]), (x + 0.8 * u, hip[1]),
+                             (x - 0.8 * u, hip[1])], np.int32)
+            for s_ in (-arm, arm):                                     # arms
+                cv2.line(out, (x, sh[1] + int(0.4 * u)), (int(x + s_), int(sh[1] + 2.8 * u)), (175, 95, 40),
+                         max(3, int(0.5 * u)), cv2.LINE_AA)
+            cv2.fillPoly(out, [body], (190, 110, 45), cv2.LINE_AA)        # a blue jacket
+            cv2.circle(out, (x, int(sh[1] - 1.1 * u)), max(4, int(0.95 * u)), (150, 185, 225), -1, cv2.LINE_AA)
+            cv2.ellipse(out, (x, int(sh[1] - 1.4 * u)), (max(4, int(0.98 * u)), max(3, int(0.7 * u))), 0, 180, 360,
+                        (40, 30, 25), -1, cv2.LINE_AA)                  # hair
         # a red light: the stop line across the road
         if light == "red":
-            cv2.line(layer, (int(0.22 * w), int(0.72 * h)), (int(0.78 * w), int(0.72 * h)), (250, 250, 250),
-                     int(0.025 * h), cv2.LINE_AA)
-        out = cv2.addWeighted(layer, 0.85, out, 0.15, 0)
-        # the traffic light by the right side of the road
-        px, top = int(0.93 * w), int(0.47 * h)            # below the HUD and the DET VIEW thumbnail
-        bw, bh = int(0.05 * w), int(0.21 * h)
-        cv2.line(out, (px, top + bh), (px, int(0.80 * h)), (60, 60, 60), max(3, int(0.010 * w)), cv2.LINE_AA)
-        cv2.rectangle(out, (px - bw // 2, top), (px + bw // 2, top + bh), (30, 30, 30), -1, cv2.LINE_AA)
-        colours = {"red": (54, 67, 244), "yellow": (59, 235, 255), "green": (80, 175, 76)}
-        r = int(bh / 7.5)
+            layer = out.copy()
+            cv2.line(layer, (int(0.22 * w), int(0.73 * h)), (int(0.78 * w), int(0.73 * h)), (250, 250, 250),
+                     int(0.022 * h), cv2.LINE_AA)
+            cv2.addWeighted(layer, 0.85, out, 0.15, 0, dst=out)
+        # the traffic light by the right side of the road: a pole, a housing with visors, the lit lamp glowing
+        px, top = int(0.93 * w), int(0.46 * h)
+        bw, bh = int(0.052 * w), int(0.22 * h)
+        cv2.line(out, (px, top + bh), (px, int(0.80 * h)), (75, 75, 80), max(3, int(0.009 * w)), cv2.LINE_AA)
+        cv2.rectangle(out, (px - bw // 2 - 2, top - 2), (px + bw // 2 + 2, top + bh + 2), (90, 90, 95), -1, cv2.LINE_AA)
+        cv2.rectangle(out, (px - bw // 2, top), (px + bw // 2, top + bh), (22, 22, 25), -1, cv2.LINE_AA)
+        colours = {"red": (54, 67, 244), "yellow": (36, 180, 250), "green": (90, 200, 70)}
+        r = int(bh / 8.0)
         for k_, name in enumerate(("red", "yellow", "green")):
             c_ = (px, top + int(bh * (0.18 + 0.32 * k_)))
             if light == name:
-                cv2.circle(out, c_, r + 5, colours[name], 2, cv2.LINE_AA)
-            cv2.circle(out, c_, r, colours[name] if light == name else (70, 70, 70), -1, cv2.LINE_AA)
-        if self.city_reason:
-            cv2.putText(out, self.city_reason.upper(), (10, h - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2,
-                        cv2.LINE_AA)
+                glow = out.copy()
+                cv2.circle(glow, c_, int(r * 2.2), colours[name], -1, cv2.LINE_AA)
+                cv2.addWeighted(glow, 0.35, out, 0.65, 0, dst=out)
+                cv2.circle(out, c_, r, colours[name], -1, cv2.LINE_AA)
+                cv2.circle(out, (c_[0] - r // 3, c_[1] - r // 3), max(1, r // 3), (235, 235, 235), -1, cv2.LINE_AA)
+            else:
+                cv2.circle(out, c_, r, (55, 55, 60), -1, cv2.LINE_AA)
+            cv2.ellipse(out, c_, (r + 3, r + 3), 0, 200, 340, (10, 10, 12), 3, cv2.LINE_AA)   # visor
+        self._messages(out)
         return out
 
     def redraw(self, frame, prev):

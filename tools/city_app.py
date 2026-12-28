@@ -23,86 +23,129 @@ PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>City Traffic Control</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
- :root{--bg:#0f1218;--card:#181d26;--line:#262d3a;--text:#e6e9ef;--mute:#8b94a7;--accent:#5b8cff;
-       --red:#ef4444;--amber:#f59e0b;--green:#22c55e}
- *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 "Segoe UI",system-ui,Arial,sans-serif}
- header{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid var(--line)}
- header h1{font-size:18px;margin:0;font-weight:600;letter-spacing:.3px}
- .badge{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#23304d;color:#9db8ff;text-transform:uppercase;letter-spacing:.6px}
- .dot{width:9px;height:9px;border-radius:50%;background:var(--green);display:inline-block;margin-right:6px}
- .conn{margin-left:auto;color:var(--mute);font-size:13px}
- main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,0.85fr) minmax(300px,0.8fr);gap:16px;padding:16px 20px}
- @media (max-width:1300px){main{grid-template-columns:minmax(0,1fr) minmax(0,0.8fr)} main .col{grid-column:1/-1}}
- #mapCard{padding:10px;display:flex;flex-direction:column;align-items:center;gap:8px}
- #mapCard img{max-width:100%;max-height:74vh;border-radius:8px;display:block;cursor:crosshair}
- .cardTitle{align-self:flex-start;font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:1px}
- .mapBar{display:flex;gap:8px;align-self:stretch} .mapBar button{flex:1;min-width:0;padding:8px}
- .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
- .card h2{margin:0 0 12px;font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:1px}
- #videoCard{padding:10px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:8px;min-height:300px}
- #videoCard img{max-width:100%;max-height:74vh;border-radius:8px;display:block}
- .col{display:flex;flex-direction:column;gap:18px}
- .row{display:flex;gap:10px;flex-wrap:wrap}
- button{flex:1;min-width:92px;padding:11px 10px;border-radius:9px;border:1px solid var(--line);background:#222937;color:var(--text);
-        font:600 13px "Segoe UI",system-ui,sans-serif;cursor:pointer;transition:.12s}
- button:hover{border-color:#3a4458;background:#283041} button.on{outline:2px solid var(--accent);background:#23304d}
- button.r{border-color:#5b2323}.r.on,.r:hover{background:#3a1717} button.y{border-color:#5b4515}.y.on,.y:hover{background:#3a2c10}
- button.g{border-color:#1d4d2e}.g.on,.g:hover{background:#13321f} button.danger{background:#3a1717;border-color:#7f1d1d}
- kbd{font:11px monospace;color:var(--mute);margin-left:4px}
- .light{display:flex;gap:14px;align-items:center;margin-bottom:14px}
- .lamp{width:34px;height:34px;border-radius:50%;background:#2a303c;box-shadow:inset 0 0 6px #0008}
- .lamp.red.lit{background:var(--red);box-shadow:0 0 18px var(--red)} .lamp.yellow.lit{background:var(--amber);box-shadow:0 0 18px var(--amber)}
- .lamp.green.lit{background:var(--green);box-shadow:0 0 18px var(--green)}
- .lightTxt{font-size:15px;font-weight:600;margin-left:6px} .mute{color:var(--mute)}
- .tele{display:grid;grid-template-columns:90px 1fr 64px;gap:10px 12px;align-items:center}
- .bar{height:10px;background:#232a37;border-radius:6px;position:relative;overflow:hidden}
+ :root{
+  --bg:#0d1117;--panel:#151b23;--panel2:#1b222c;--line:#283140;--line2:#343f50;
+  --text:#e8ecf2;--mute:#8d97a8;--faint:#5d6778;--accent:#6b8afd;--accent2:#22305a;
+  --red:#ef4444;--amber:#f5a524;--green:#22c55e;--r:14px;--gap:16px}
+ *{box-sizing:border-box}
+ html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,-apple-system,Arial,sans-serif}
+ /* header */
+ header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;padding:12px 22px;
+  background:rgba(13,17,23,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+ .brand{display:flex;align-items:center;gap:10px}
+ .logo{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#6b8afd,#9b6bfd);display:grid;place-items:center}
+ .logo i{width:10px;height:16px;border-radius:3px;background:#0d1117;display:block}
+ h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}
+ .sub{color:var(--mute);font-size:12px}
+ .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:600;
+  border:1px solid var(--line2);background:var(--panel2);color:var(--mute)}
+ .hstat{display:flex;gap:8px;margin-left:auto;align-items:center}
+ .dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
+ .chip{white-space:nowrap;padding:4px 11px;border-radius:999px;font-weight:700;font-size:12px;letter-spacing:.6px;border:1px solid transparent}
+ .chip.go{background:rgba(34,197,94,.12);color:#86efac;border-color:rgba(34,197,94,.35)}
+ .chip.stop{background:rgba(239,68,68,.12);color:#fca5a5;border-color:rgba(239,68,68,.35)}
+ .chip.wait{background:rgba(245,165,36,.12);color:#fcd34d;border-color:rgba(245,165,36,.35)}
+ .chip.idle{background:var(--panel2);color:var(--mute);border-color:var(--line2)}
+ /* layout */
+ main{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,.85fr) 330px;gap:var(--gap);padding:var(--gap) 22px 22px;align-items:start}
+ @media (max-width:1320px){main{grid-template-columns:minmax(0,1fr) minmax(0,.8fr)} .side{grid-column:1/-1;display:grid!important;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}}
+ .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+ .ph{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line)}
+ .ph h2{margin:0;font-size:12px;font-weight:650;color:var(--mute);text-transform:uppercase;letter-spacing:1.1px}
+ .pb{padding:14px}
+ .media{padding:10px;display:flex;justify-content:center;background:#0b0f14}
+ .media img{display:block;max-width:100%;max-height:72vh;border-radius:10px}
+ #videoCard .media img{width:100%;height:auto;object-fit:contain}
+ #mapImg{cursor:crosshair}
+ .side{display:flex;flex-direction:column;gap:var(--gap)}
+ .hint{color:var(--faint);font-size:12px;margin-top:10px}
+ /* buttons */
+ .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(86px,1fr));gap:8px}
+ button{appearance:none;display:flex;align-items:center;justify-content:center;gap:7px;padding:10px 10px;border-radius:10px;
+  border:1px solid var(--line2);background:var(--panel2);color:var(--text);font:600 13px "Segoe UI",system-ui,sans-serif;
+  cursor:pointer;transition:background .12s,border-color .12s,transform .06s,box-shadow .12s}
+ button:hover{background:#222b37;border-color:#46526a}
+ button:active{transform:translateY(1px)}
+ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ button.on{background:var(--accent2);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+ button .sw{width:9px;height:9px;border-radius:50%}
+ button.danger{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.45);color:#fecaca}
+ button.danger:hover{background:rgba(239,68,68,.2)} button.danger.on{background:var(--red);color:#fff;border-color:var(--red);box-shadow:none}
+ kbd{font:600 10px ui-monospace,Consolas,monospace;color:var(--faint);border:1px solid var(--line2);border-radius:4px;padding:0 4px}
+ .ghost{background:transparent;padding:6px 10px;font-size:12px}
+ /* traffic light */
+ .tl{display:flex;align-items:center;gap:16px;margin-bottom:14px}
+ .housing{display:flex;flex-direction:column;gap:7px;padding:9px 8px;border-radius:14px;background:#0a0d12;border:1px solid var(--line2);box-shadow:inset 0 2px 6px #0009}
+ .lamp{width:26px;height:26px;border-radius:50%;background:#232a35;box-shadow:inset 0 -3px 5px #0008}
+ .lamp.red.lit{background:radial-gradient(circle at 40% 35%,#ffb4b4,var(--red) 55%);box-shadow:0 0 16px rgba(239,68,68,.75)}
+ .lamp.yellow.lit{background:radial-gradient(circle at 40% 35%,#ffe7b0,var(--amber) 55%);box-shadow:0 0 16px rgba(245,165,36,.75)}
+ .lamp.green.lit{background:radial-gradient(circle at 40% 35%,#c8f7d8,var(--green) 55%);box-shadow:0 0 16px rgba(34,197,94,.75)}
+ .tlTxt{display:flex;flex-direction:column;gap:2px} .big{font-size:20px;font-weight:700} .mute{color:var(--mute)}
+ /* telemetry */
+ .tele{display:grid;grid-template-columns:70px 1fr 70px;gap:12px;align-items:center}
+ .bar{height:8px;background:#232a36;border-radius:6px;position:relative;overflow:hidden}
  .fill{position:absolute;top:0;bottom:0;background:var(--accent);border-radius:6px;transition:.15s}
- .mid{position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;background:#4a5366}
- .val{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+ .mid{position:absolute;left:50%;top:-2px;bottom:-2px;width:2px;background:#4a5568}
+ .val{text-align:right;font-variant-numeric:tabular-nums;font-weight:650}
  .state{display:flex;gap:10px;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
- .chip{padding:4px 10px;border-radius:999px;font-weight:700;font-size:12px;letter-spacing:.5px}
- .chip.DRIVING,.chip.TRACKING{background:#13321f;color:#6ee7a0} .chip.STOPPED,.chip.WAITING,.chip.LOST{background:#3a1717;color:#fca5a5}
- .chip.HOLD,.chip.BACKING{background:#3a2c10;color:#fcd34d}
- #reason{font-size:14px} ul{list-style:none;margin:0;padding:0;max-height:230px;overflow:auto}
- li{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid #1f2530;font-size:13px} li span{color:var(--mute);min-width:48px;font-variant-numeric:tabular-nums}
- .hint{color:var(--mute);font-size:12px;margin-top:10px}
+ #reason{font-size:13px;color:var(--mute)}
+ /* log */
+ ul{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto}
+ li{display:flex;gap:12px;padding:7px 0;border-bottom:1px solid #1f2631;font-size:13px}
+ li:last-child{border-bottom:0} li span{color:var(--faint);min-width:46px;font-variant-numeric:tabular-nums}
 </style></head><body>
-<header><h1>City Traffic Control</h1><span class="badge" id="source">-</span>
- <span class="conn" id="conn"><span class="dot"></span>connected</span></header>
+<header>
+ <div class="brand"><div class="logo"><i></i></div>
+  <div><h1>City Traffic Control</h1><div class="sub">mobilcar final project</div></div></div>
+ <span class="pill" id="source">-</span>
+ <div class="hstat">
+  <span class="chip idle" id="hChip">-</span>
+  <span class="pill" id="hLight"><span class="dot" id="hLightDot"></span><span id="hLightTxt">-</span></span>
+  <span class="pill" id="hSpeed">0.0 %</span>
+  <span class="pill" id="conn"><span class="dot"></span>connected</span>
+ </div>
+</header>
 <main>
- <div class="card" id="videoCard"><div class="cardTitle">The car's camera</div><img src="/video" alt="live view"></div>
- <div class="card" id="mapCard"><div class="cardTitle">The city from above</div>
-  <img id="mapImg" src="/map" alt="city map" onclick="place(event)">
-  <div class="mapBar"><button onclick="flip()">Direction &#8634;</button></div>
-  <div class="hint" style="margin:0">Click on the map where the car really is: its position is an estimate.</div></div>
- <div class="col">
-  <div class="card"><h2>Traffic light</h2>
-   <div class="light"><div class="lamp red" id="l_red"></div><div class="lamp yellow" id="l_yellow"></div>
-    <div class="lamp green" id="l_green"></div><div class="lightTxt" id="lightTxt">-</div></div>
+ <section class="panel" id="videoCard">
+  <div class="ph"><h2>Driver's view &middot; the car's camera</h2><span class="sub">light, pedestrian and objects drawn in</span></div>
+  <div class="media"><img src="/video" alt="live view"></div></section>
+ <section class="panel" id="mapCard">
+  <div class="ph"><h2>The city from above</h2><button class="ghost" onclick="flip()">Direction &#8634;</button></div>
+  <div class="media"><img id="mapImg" src="/map" alt="city map" onclick="place(event)"></div>
+  <div class="pb" style="padding-top:0"><div class="hint">Click the map where the car really is: its position is an estimate.</div></div></section>
+ <aside class="side">
+  <section class="panel"><div class="ph"><h2>Traffic light</h2><span class="sub" id="lightMode">manual</span></div><div class="pb">
+   <div class="tl"><div class="housing"><div class="lamp red" id="l_red"></div><div class="lamp yellow" id="l_yellow"></div>
+    <div class="lamp green" id="l_green"></div></div>
+    <div class="tlTxt"><span class="big" id="lightTxt">-</span><span class="mute" id="lightSub">-</span></div></div>
    <div class="row">
-    <button class="r" id="b_red" onclick="cmd('red')">Red<kbd>R</kbd></button>
-    <button class="y" id="b_yellow" onclick="cmd('yellow')">Yellow<kbd>Y</kbd></button>
-    <button class="g" id="b_green" onclick="cmd('green')">Green<kbd>G</kbd></button>
-    <button id="b_timer" onclick="cmd('timer')">Auto cycle<kbd>A</kbd></button>
-   </div></div>
-  <div class="card"><h2>City events</h2>
+    <button id="b_red" onclick="cmd('red')"><span class="sw" style="background:var(--red)"></span>Red<kbd>R</kbd></button>
+    <button id="b_yellow" onclick="cmd('yellow')"><span class="sw" style="background:var(--amber)"></span>Yellow<kbd>Y</kbd></button>
+    <button id="b_green" onclick="cmd('green')"><span class="sw" style="background:var(--green)"></span>Green<kbd>G</kbd></button>
+   </div>
+   <div class="row" style="margin-top:8px"><button id="b_timer" onclick="cmd('timer')">Automatic cycle<kbd>A</kbd></button></div>
+  </div></section>
+  <section class="panel"><div class="ph"><h2>City events</h2></div><div class="pb">
    <div class="row">
     <button id="b_ped" onclick="cmd('pedestrian')">Pedestrian<kbd>P</kbd></button>
     <button id="b_slow" onclick="cmd('slow')">Slow zone<kbd>S</kbd></button>
     <button id="b_obs" onclick="cmd('obstacle')">Obstacle<kbd>O</kbd></button>
-   </div><div class="row" style="margin-top:10px">
+   </div>
+   <div class="row" style="margin-top:8px">
     <button class="danger" id="b_em" onclick="cmd('emergency')">Emergency stop<kbd>Space</kbd></button>
     <button id="b_reset" onclick="cmd('reset')">Reset<kbd>X</kbd></button>
    </div>
-   <div class="hint" id="obsHint">Obstacle: simulator only. The real car finds real objects with its camera (a red box).</div></div>
-  <div class="card"><h2>What the car receives</h2>
+   <div class="hint" id="obsHint">Obstacle: simulator only. The real car finds real objects with its camera (a red box).</div>
+  </div></section>
+  <section class="panel"><div class="ph"><h2>What the car receives</h2></div><div class="pb">
    <div class="tele">
     <div class="mute">Steering</div><div class="bar"><div class="mid"></div><div class="fill" id="wFill"></div></div><div class="val" id="wVal">-</div>
     <div class="mute">Speed</div><div class="bar"><div class="fill" id="sFill" style="left:0"></div></div><div class="val" id="sVal">-</div>
    </div>
-   <div class="state"><span class="chip" id="chip">-</span><span id="reason" class="mute">-</span></div></div>
-  <div class="card"><h2>Event log</h2><ul id="log"></ul></div>
- </div>
+   <div class="state"><span class="chip idle" id="chip">-</span><span id="reason">-</span></div>
+  </div></section>
+  <section class="panel"><div class="ph"><h2>Event log</h2></div><div class="pb" style="padding-top:6px;padding-bottom:6px"><ul id="log"></ul></div></section>
+ </aside>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -111,19 +154,26 @@ async function place(e){ const r=e.target.getBoundingClientRect();
   try{ await fetch('/place?x='+((e.clientX-r.left)/r.width)+'&y='+((e.clientY-r.top)/r.height),{method:'POST'}); }catch(err){} }
 async function flip(){ try{ await fetch('/flip',{method:'POST'}); }catch(e){} }
 document.addEventListener('keydown', e => {
+  if(e.target.tagName==='INPUT') return;
   const k = {r:'red',y:'yellow',g:'green',a:'timer',p:'pedestrian',s:'slow',o:'obstacle',x:'reset',' ':'emergency'}[e.key.toLowerCase()];
   if(k){ e.preventDefault(); cmd(k); } });
 function cap(s){ return s ? s.charAt(0).toUpperCase()+s.slice(1) : s; }
+const LIGHT = {red:['Red','The car stops'],yellow:['Yellow','The car slows down'],green:['Green','The car drives']};
+const LCOL = {red:'var(--red)',yellow:'var(--amber)',green:'var(--green)'};
+function kind(st){ return /DRIV/.test(st) ? 'go' : (/STOP|LOST|BLOCK/.test(st) ? 'stop' : 'wait'); }
 async function poll(){
  try{
   const s = await (await fetch('/status')).json();
   $('conn').innerHTML = '<span class="dot"></span>connected';
   $('source').textContent = s.source;
-  $('videoCard').style.display = s.has_video ? 'flex' : 'none';
-  $('mapCard').style.display = s.has_map ? 'flex' : 'none';
+  $('videoCard').style.display = s.has_video ? '' : 'none';
+  $('mapCard').style.display = s.has_map ? '' : 'none';
   $('obsHint').style.display = s.source === 'simulator' ? 'none' : 'block';
   for(const c of ['red','yellow','green']){ $('l_'+c).classList.toggle('lit', s.light===c); $('b_'+c).classList.toggle('on', s.light===c && !s.timer); }
-  $('lightTxt').innerHTML = cap(s.light) + (s.timer ? ' <span class="mute">auto</span>' : '');
+  const L = LIGHT[s.light] || ['-',''];
+  $('lightTxt').textContent = L[0]; $('lightSub').textContent = L[1];
+  $('lightMode').textContent = s.timer ? 'automatic' : 'manual';
+  $('hLightTxt').textContent = L[0]; $('hLightDot').style.background = LCOL[s.light] || 'var(--mute)';
   $('b_timer').classList.toggle('on', s.timer); $('b_slow').classList.toggle('on', s.slow_zone);
   $('b_em').classList.toggle('on', s.emergency); $('b_obs').classList.toggle('on', s.obstacle);
   $('b_ped').classList.toggle('on', s.pedestrian_s>0);
@@ -135,9 +185,11 @@ async function poll(){
   $('sFill').style.width = Math.min(100, Math.abs(c.speed)/25*100)+'%';
   $('sFill').style.background = c.speed<0 ? 'var(--amber)' : 'var(--accent)';
   $('sVal').textContent = c.speed.toFixed(1)+'%';
+  $('hSpeed').textContent = (c.speed<0 ? 'reverse ' : 'speed ') + Math.abs(c.speed).toFixed(1)+' %';
   let st = c.state || (c.speed>0 ? 'DRIVING' : 'STOPPED');
-  if(st==='TRACKING') st = c.speed>0 ? 'DRIVING' : 'STOPPED';
-  $('chip').textContent = st; $('chip').className = 'chip '+st.split(' ')[0];
+  if(st==='TRACKING') st = c.speed>0 ? 'DRIVING' : (c.speed<0 ? 'REVERSING' : 'STOPPED');
+  if(c.reason && /going round/i.test(c.reason)) st = 'GOING ROUND';
+  for(const id of ['chip','hChip']){ $(id).textContent = st; $(id).className = 'chip '+kind(st); }
   $('reason').textContent = c.reason ? cap(c.reason) : (c.state==='HOLD' ? 'Line not seen: holding the last decision' : (c.state==='LOST' ? 'Line lost' : 'Following the lane'));
   $('log').innerHTML = s.events.map(e => '<li><span>'+e[0].toFixed(1)+'s</span>'+e[1]+'</li>').join('');
  }catch(e){ $('conn').innerHTML = '<span class="dot" style="background:var(--red)"></span>not connected'; }

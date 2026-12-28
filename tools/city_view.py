@@ -198,9 +198,4 @@ class CityView:
             cv2.circle(layer, tuple((p - t * 20).astype(int)), 5, (255, 255, 255), -1)   # reversing light
         alpha = 0.45 + 0.55 * min(1.0, sure / 0.25)
         img = cv2.addWeighted(layer, alpha, img, 1 - alpha, 0)
-        if info["state"] not in ("DRIVE",) and info["reason"]:
-            cv2.putText(img, info["reason"][:38], (14, H - 18), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 180), 2,
-                        cv2.LINE_AA)
-        cv2.putText(img, "position: estimated (click the map where the car is)", (14, 28),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (90, 60, 120), 1, cv2.LINE_AA)
         return img
