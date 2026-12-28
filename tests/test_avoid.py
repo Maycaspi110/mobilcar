@@ -1,4 +1,4 @@
-"""Final project: stop for an object on the road, back up, go around (mobilcar/avoid.py) and reverse bytes."""
+"""Final project: an object on the road: slow down, stop, plan a way round it (mobilcar/avoid.py), reverse bytes."""
 import sys
 from pathlib import Path
 
@@ -6,9 +6,11 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "src")]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 
-from mobilcar.avoid import AvoidConfig, ObstacleAvoider  # noqa: E402
+import sim_bypass  # noqa: E402
+
+from mobilcar.avoid import AvoidConfig, ObstacleAvoider, plan_bypass  # noqa: E402
 from mobilcar.car_link import asg4_bytes  # noqa: E402
 from mobilcar.config import CarConfig  # noqa: E402
 from mobilcar.obstacle_detector import BoardObstacle, BoardObstacleDetector  # noqa: E402
@@ -24,7 +26,6 @@ def _run(av, t0, t1, obstacles, wheel=60.0, speed=16.0, dt=0.04):
     return out, t
 
 
-ROUND = AvoidConfig(go_around=True, brake_s=0.0)                 # the stop / back up / go round version
 FAR = [BoardObstacle(100, 200, 110, False, 0.2, 0.6)]          # in the path, not near yet
 
 
@@ -33,7 +34,7 @@ def test_default_stops_brakes_and_waits_until_the_object_is_taken_away():
     rows, t = _run(av, 0.0, 2.0, [])
     rows, t = _run(av, t, t + 0.12, NEAR)                          # 3 frames: confirmed
     assert av.state == "STOP" and rows[-1][3] < 0                  # moving: a short brake first
-    rows, t = _run(av, t, t + 3.0, NEAR)                           # still there: it stays stopped
+    rows, t = _run(av, t, t + 3.0, NEAR)                           # still there: it looks, then stays stopped
     assert av.state == "HOLD" and all(r[3] <= 0 for r in rows)
     assert all(r[3] == 0.0 for r in rows if r[0] >= rows[0][0] + 0.2)   # no backing up, no going round
     rows, t = _run(av, t, t + 0.4, [])                             # taken away: it drives on, slowly at first
@@ -50,41 +51,35 @@ def test_an_object_further_away_slows_it_down():
     assert rows[-1][3] == 16.0
 
 
-def test_drive_stop_back_wait_and_go_on_when_the_road_is_cleared():
-    av = ObstacleAvoider(ROUND)
-    rows, t = _run(av, 0.0, 2.0, [])                               # driving: history of wheel 60
-    assert all(r[3] == 16.0 for r in rows)
-    rows, t = _run(av, t, t + 0.12, NEAR)                          # 3 frames: confirmed
-    assert av.state == "STOP" and rows[-1][3] == 0.0
-    rows, t = _run(av, t, t + 0.7, NEAR)
-    assert av.state == "BACK"
-    rows, t = _run(av, t, t + 0.5, NEAR)
-    back = rows[int(0.3 / 0.04):]                                 # after the speed controller's tap
-    assert all(r[3] < 0 for r in back) and all(r[2] == 60.0 for r in back)   # backwards, the same wheel
-    rows, t = _run(av, t, t + 0.6, NEAR)
-    assert av.state == "WAIT"
-    rows, t = _run(av, t, t + 1.2, [])                             # someone took it away
-    assert av.state == "DRIVE" and rows[-1][3] == 16.0
+def test_plan_backs_up_when_the_object_is_too_close_and_not_when_there_is_room():
+    c = AvoidConfig()
+    close = plan_bypass(5.0, -3.5, 3.5, -1, c)                      # right at the bumper
+    assert close is not None and close.back_cm > 0 and close.steps[0].direction < 0
+    far = plan_bypass(20.0, -1.5, 1.5, -1, c)
+    assert far is not None and far.back_cm == 0 and far.side == -1
+    assert [s.what for s in far.steps] == ["out", "straighten", "past it", "back in", "level"]
+    assert far.steps[0].steer < 0 and far.steps[1].steer > 0       # left round it: out left, straighten right
 
 
-def test_still_there_goes_round_on_the_freer_side_and_back_to_the_lane():
-    av = ObstacleAvoider(ROUND)
-    _, t = _run(av, 0.0, 2.0, [])
-    rows, t = _run(av, t, t + 3.0, NEAR)                            # stop, back, wait: still there
-    assert av.state == "AROUND"
-    c = ROUND
-    rows, t = _run(av, t, av.t0 + c.out_s - 0.05, NEAR)             # going out: the same object does not stop it
-    assert av.state == "AROUND" and all(r[2] > 50 and r[3] > 0 for r in rows)   # right: freer
-    rows, t = _run(av, t, t + c.pass_s + c.in_s + 0.2, [])
-    assert av.state == "DRIVE"
-    assert any(r[2] < 50 for r in rows)                              # steered back in
+def test_bypass_in_closed_loop_never_touches_the_object_and_comes_back_to_the_lane():
+    # tests/sim_bypass.py: camera delay, a car faster / slower than it thinks, the object off the middle
+    for lat, vf, rf, oy in [(0.3, 1.0, 1.0, 0.0), (0.5, 1.3, 0.9, -3.0), (0.5, 0.75, 1.1, 3.0),
+                            (0.4, 1.0, 1.0, 1.5), (0.5, 1.3, 1.0, 0.0)]:
+        r = sim_bypass.run(obj_y=oy, v_factor=vf, latency=lat, r_factor=rf)
+        assert not r["hit"] and r["passed"], (lat, vf, rf, oy, r["final"])
+        assert abs(r["final"][1]) < 2.0 and abs(r["final"][2]) < 10.0  # back in the lane, straight
+        assert r["min_gap"] >= 2.0                                     # it stopped at least 2 cm before it
+
+
+def test_stop_only_never_moves_towards_the_object():
+    r = sim_bypass.run(go_around=False, latency=0.5, v_factor=1.3)
+    assert not r["hit"] and not r["passed"] and r["min_gap"] >= 2.0 and r["states"][-1] == "HOLD"
 
 
 def test_blocked_after_max_tries():
-    av = ObstacleAvoider(AvoidConfig(max_tries=1, go_around=True, brake_s=0.0))
+    av = ObstacleAvoider(AvoidConfig(max_tries=0, go_around=True))
     _, t = _run(av, 0.0, 1.0, [])
-    _, t = _run(av, t, t + 3.0, NEAR)                                # 1st try ... going round
-    _, t = _run(av, t, t + 2.0, NEAR)                                # blocked again after going out
+    _, t = _run(av, t, t + 3.0, NEAR)
     assert av.state == "BLOCKED" and av.update(t, 60, 16, NEAR) == (50.0, 0.0)
 
 

@@ -303,6 +303,9 @@ class BoardObstacle:
     near: bool             # close enough to stop for
     free_left: float       # how far the road goes on, left of it (0..1, 1 = to the horizon)
     free_right: float      # ... and right of it
+    dist_cm: float = 0.0   # from the camera to its near side, on the board (ground_cm)
+    left_cm: float = 0.0   # its left and right edges, sideways from the camera's axis (+ = right)
+    right_cm: float = 0.0
 
 
 class BoardObstacleDetector:
@@ -319,7 +322,12 @@ class BoardObstacleDetector:
     SIDE_GAP, SIDE_W = 2, 10   # the step is measured SIDE_GAP..SIDE_GAP+SIDE_W px beside the base
     STEP_BOTH, STEP_ONE, ONE_CENTRE = 10, 20, 0.16  # both sides >= STEP_BOTH, or one >= STEP_ONE near the middle
     RIM_H, RIM_MAX = 8, 0.3    # >= RIM_MAX of the RIM_H rows above the base look like the board = its far edge
-    NEAR_ROW = 126             # base at or below this row = near (stop); earbuds case: 35.12 s, crash ~35.75
+    # The camera above the board (the car's calibration, simulator/app/sim/config/car_real_board.yaml: 3.2 cm high,
+    # horizon at row 96 of 180, focal length 143 px at this size): a board point at row r is
+    # CAM_H * FOCAL / (r - HORIZON_ROW) cm in front of the camera (row 126 = 15 cm, 150 = 8.5 cm).
+    CAM_H, FOCAL, HORIZON_ROW = 3.2, 143.4, 96.0
+    FRONT_ROWS, FRONT_COLS, FRONT_MAX = 22, (0.38, 0.62), 0.5   # front_blocked: the bottom middle not board
+    NEAR_ROW = 124             # base at or below this row = near (stop), ~16.5 cm; earbuds case: 35.1 s, crash ~35.75
 
     def __init__(self, near_row: int | None = None):
         self.ref_ang, self.ref_chroma = -20.0, 50.0     # the board's colour, learned in front of the car
@@ -327,6 +335,12 @@ class BoardObstacleDetector:
             self.NEAR_ROW = int(near_row)
         self.free = np.full(self.W, self.H, np.int32)
         self.region = None
+        self.front_blocked = False   # something right at the bumper, its base below the picture
+
+    def ground_cm(self, x: float, row: float) -> tuple[float, float]:
+        """(forward, sideways) cm on the board of a point at (x, row) of the working picture; + sideways = right."""
+        fwd = self.CAM_H * self.FOCAL / max(1.0, row - self.HORIZON_ROW)
+        return fwd, (x - self.W / 2) / self.FOCAL * fwd
 
     def _board(self, small: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         W, H = self.W, self.H
@@ -397,6 +411,8 @@ class BoardObstacleDetector:
         region, _ = self._board(small)
         free = self._free(region)
         self.free, self.region = free, region
+        fc = region[H - self.FRONT_ROWS:, int(self.FRONT_COLS[0] * W):int(self.FRONT_COLS[1] * W)]
+        self.front_blocked = bool(1.0 - fc.mean() >= self.FRONT_MAX)
         out: list[BoardObstacle] = []
         g, w = self.SIDE_GAP, self.SIDE_W
         for x0, x1 in self._bases(free):
@@ -418,7 +434,10 @@ class BoardObstacleDetector:
             fl = float(np.mean(H - free[:x0])) / span if x0 > 0 else 0.0
             fr = float(np.mean(H - free[x1:])) / span if x1 < W else 0.0
             sx, sy = fw / W, fh / H
+            dist, lft = self.ground_cm(x0, y)
+            _, rgt = self.ground_cm(x1, y)
             out.append(BoardObstacle(int(x0 * sx), int(x1 * sx), int(y * sy), y >= self.NEAR_ROW,
-                                     round(min(1.0, fl), 3), round(min(1.0, fr), 3)))
+                                     round(min(1.0, fl), 3), round(min(1.0, fr), 3),
+                                     round(dist, 1), round(lft, 1), round(rgt, 1)))
         out.sort(key=lambda o: -o.y_base)
         return out

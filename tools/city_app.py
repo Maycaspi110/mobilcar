@@ -31,11 +31,16 @@ PAGE = """<!DOCTYPE html>
  .badge{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#23304d;color:#9db8ff;text-transform:uppercase;letter-spacing:.6px}
  .dot{width:9px;height:9px;border-radius:50%;background:var(--green);display:inline-block;margin-right:6px}
  .conn{margin-left:auto;color:var(--mute);font-size:13px}
- main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr);gap:18px;padding:18px 22px}
+ main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,0.85fr) minmax(300px,0.8fr);gap:16px;padding:16px 20px}
+ @media (max-width:1300px){main{grid-template-columns:minmax(0,1fr) minmax(0,0.8fr)} main .col{grid-column:1/-1}}
+ #mapCard{padding:10px;display:flex;flex-direction:column;align-items:center;gap:8px}
+ #mapCard img{max-width:100%;max-height:74vh;border-radius:8px;display:block;cursor:crosshair}
+ .cardTitle{align-self:flex-start;font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:1px}
+ .mapBar{display:flex;gap:8px;align-self:stretch} .mapBar button{flex:1;min-width:0;padding:8px}
  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
  .card h2{margin:0 0 12px;font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:1px}
- #videoCard{padding:10px;display:flex;align-items:center;justify-content:center;min-height:420px}
- #videoCard img{max-width:100%;max-height:78vh;border-radius:8px;display:block}
+ #videoCard{padding:10px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:8px;min-height:300px}
+ #videoCard img{max-width:100%;max-height:74vh;border-radius:8px;display:block}
  .col{display:flex;flex-direction:column;gap:18px}
  .row{display:flex;gap:10px;flex-wrap:wrap}
  button{flex:1;min-width:92px;padding:11px 10px;border-radius:9px;border:1px solid var(--line);background:#222937;color:var(--text);
@@ -65,7 +70,11 @@ PAGE = """<!DOCTYPE html>
 <header><h1>City Traffic Control</h1><span class="badge" id="source">-</span>
  <span class="conn" id="conn"><span class="dot"></span>connected</span></header>
 <main>
- <div class="card" id="videoCard"><img src="/video" alt="live view"></div>
+ <div class="card" id="videoCard"><div class="cardTitle">The car's camera</div><img src="/video" alt="live view"></div>
+ <div class="card" id="mapCard"><div class="cardTitle">The city from above</div>
+  <img id="mapImg" src="/map" alt="city map" onclick="place(event)">
+  <div class="mapBar"><button onclick="flip()">Direction &#8634;</button></div>
+  <div class="hint" style="margin:0">Click on the map where the car really is: its position is an estimate.</div></div>
  <div class="col">
   <div class="card"><h2>Traffic light</h2>
    <div class="light"><div class="lamp red" id="l_red"></div><div class="lamp yellow" id="l_yellow"></div>
@@ -85,7 +94,7 @@ PAGE = """<!DOCTYPE html>
     <button class="danger" id="b_em" onclick="cmd('emergency')">Emergency stop<kbd>Space</kbd></button>
     <button id="b_reset" onclick="cmd('reset')">Reset<kbd>X</kbd></button>
    </div>
-   <div class="hint" id="obsHint">Obstacle: simulator only. The real car finds real objects with its camera.</div></div>
+   <div class="hint" id="obsHint">Obstacle: simulator only. The real car finds real objects with its camera (a red box).</div></div>
   <div class="card"><h2>What the car receives</h2>
    <div class="tele">
     <div class="mute">Steering</div><div class="bar"><div class="mid"></div><div class="fill" id="wFill"></div></div><div class="val" id="wVal">-</div>
@@ -98,6 +107,9 @@ PAGE = """<!DOCTYPE html>
 <script>
 const $ = id => document.getElementById(id);
 async function cmd(c){ try{ await fetch('/city/'+c,{method:'POST'}); }catch(e){} poll(); }
+async function place(e){ const r=e.target.getBoundingClientRect();
+  try{ await fetch('/place?x='+((e.clientX-r.left)/r.width)+'&y='+((e.clientY-r.top)/r.height),{method:'POST'}); }catch(err){} }
+async function flip(){ try{ await fetch('/flip',{method:'POST'}); }catch(e){} }
 document.addEventListener('keydown', e => {
   const k = {r:'red',y:'yellow',g:'green',a:'timer',p:'pedestrian',s:'slow',o:'obstacle',x:'reset',' ':'emergency'}[e.key.toLowerCase()];
   if(k){ e.preventDefault(); cmd(k); } });
@@ -107,6 +119,8 @@ async function poll(){
   const s = await (await fetch('/status')).json();
   $('conn').innerHTML = '<span class="dot"></span>connected';
   $('source').textContent = s.source;
+  $('videoCard').style.display = s.has_video ? 'flex' : 'none';
+  $('mapCard').style.display = s.has_map ? 'flex' : 'none';
   $('obsHint').style.display = s.source === 'simulator' ? 'none' : 'block';
   for(const c of ['red','yellow','green']){ $('l_'+c).classList.toggle('lit', s.light===c); $('b_'+c).classList.toggle('on', s.light===c && !s.timer); }
   $('lightTxt').innerHTML = cap(s.light) + (s.timer ? ' <span class="mute">auto</span>' : '');
@@ -139,6 +153,9 @@ class CityApp:
         self._jpeg: bytes | None = None
         self._lock = threading.Lock()
         self._seq = 0
+        self._map_jpeg: bytes | None = None
+        self._map_seq = 0
+        self.view = None                     # tools.city_view.CityView: the map from above (real car / replay)
         self.app = self._make_app()
         self._server = None
 
@@ -150,6 +167,37 @@ class CityApp:
                 self._jpeg = buf.tobytes()
                 self._seq += 1
 
+    def publish_map(self, map_bgr: np.ndarray) -> None:
+        """The map from above (the simulator draws its own; with the car the app's thread draws it)."""
+        ok, buf = cv2.imencode(".jpg", map_bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if ok:
+            with self._lock:
+                self._map_jpeg = buf.tobytes()
+                self._map_seq += 1
+
+    def show_map(self, view, fps: float = 8.0) -> None:
+        """Draw `view` (CityView) FPS times a second in a thread of its own, so the drive loop does not wait."""
+        self.view = view
+
+        def loop():
+            while True:
+                try:
+                    self.publish_map(view.render(time.monotonic()))
+                except Exception as e:                       # the map must never stop the car
+                    print("city map:", e)
+                time.sleep(1.0 / fps)
+        threading.Thread(target=loop, daemon=True, name="city-map").start()
+
+    def _stream(self, which: str):
+        seen = -1
+        while True:
+            with self._lock:
+                jpg, seq = (self._jpeg, self._seq) if which == "video" else (self._map_jpeg, self._map_seq)
+            if jpg is not None and seq != seen:
+                seen = seq
+                yield b"--f\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+            time.sleep(0.03)
+
     def _make_app(self) -> FastAPI:
         app = FastAPI(title="City traffic control")
 
@@ -159,7 +207,28 @@ class CityApp:
 
         @app.get("/status")
         def status():
-            return self.city.status()
+            s = self.city.status()
+            s["has_video"] = self._jpeg is not None
+            s["has_map"] = self._map_jpeg is not None
+            return s
+
+        @app.get("/map")
+        def map_stream():
+            return StreamingResponse(self._stream("map"), media_type="multipart/x-mixed-replace; boundary=f")
+
+        @app.post("/place")
+        def place(x: float, y: float):
+            if self.view is not None:
+                self.view.click(min(1.0, max(0.0, x)), min(1.0, max(0.0, y)))
+                self.city.log("Car placed on the map")
+            return {"ok": self.view is not None}
+
+        @app.post("/flip")
+        def flip():
+            if self.view is not None:
+                self.view.loc.flip()
+                self.city.log("Map: the car's direction switched")
+            return {"ok": self.view is not None}
 
         @app.post("/city/{cmd}")
         def command(cmd: str):
@@ -170,16 +239,7 @@ class CityApp:
 
         @app.get("/video")
         def video():
-            def frames():
-                seen = -1
-                while True:
-                    with self._lock:
-                        jpg, seq = self._jpeg, self._seq
-                    if jpg is not None and seq != seen:
-                        seen = seq
-                        yield b"--f\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
-                    time.sleep(0.03)
-            return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=f")
+            return StreamingResponse(self._stream("video"), media_type="multipart/x-mixed-replace; boundary=f")
 
         return app
 

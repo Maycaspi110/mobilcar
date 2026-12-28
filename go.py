@@ -4,8 +4,11 @@ r"""ONE command for the real car. It joins the car's Wi-Fi by itself, shows the 
     .venv\Scripts\python go.py race     autonomous run (Steady Drive, config/steady_drive.json); its live camera
                                         window opens on top, and at the end the computer tells you how the run went
     .venv\Scripts\python go.py city     final project: the autonomous run (fix 13, slow: speed 16) + the city's
-                                        traffic-control app in the browser (traffic light, pedestrian, slow zone)
-                                        + any object on the road: it slows down, stops before it and waits
+                                        traffic-control app in the browser: ONE screen with the car's camera
+                                        (the light, the pedestrian and a red box round objects drawn in it), the
+                                        city from above, and the buttons (traffic light, pedestrian, slow zone)
+                                        + any object on the road: it stops, plans a way round it (backing up
+                                        first when it is too close) and goes round it
     .venv\Scripts\python go.py obstacles   final project, first goal: the autonomous run (fix 13, speed 16) that
                                         sees an object in front of it, slows down, stops before it and waits
                                         until it is taken away (no city app)
@@ -308,7 +311,8 @@ def city_try() -> None:
     speak(f"האפליקציה נפתחת בדפדפן עוד רגע ({CITY_URL}).\nנסיעה מוקלטת: {run_dir.name}. לסיום: הכפתור האדום כאן.")
     open_city_app()
     run(["tools/pink30/drive.py", "--video", str(run_dir), "--out", str(ROOT / "outputs" / "city_try"), "--no-map",
-         "--config", "config/universal_pink_steady12.json", "--floor-guard", "--max-speed", "16", "--city", "--realtime"])
+         "--config", "config/universal_pink_steady12.json", "--floor-guard", "--max-speed", "16", "--city",
+         "--obstacles", "--go-around", "--realtime"])
 
 
 OBJ_RUN = "web_manual_20261228_144409"   # May's manual recording of objects on the pink board (2026-12-28)
@@ -326,7 +330,7 @@ def obstacles_try() -> None:
     open_city_app()
     run(["tools/pink30/drive.py", "--video", str(run_dir), "--out", str(ROOT / "outputs" / "obstacles_try"), "--no-map",
          "--config", "config/universal_pink_steady12.json", "--floor-guard", "--max-speed", "16", "--city",
-         "--obstacles", "--realtime"])
+         "--obstacles", "--go-around", "--realtime"])
 
 
 def city_sim() -> None:
@@ -503,7 +507,9 @@ def main() -> None:
                 race += ["--board", "any"]
                 race[race.index("--label") + 1] += " - ANY BOARD"
             if a.obstacles:
-                race += ["--obstacles"]               # objects on the road: slow down, stop before it, wait
+                race += ["--obstacles"]               # objects on the road: slow down, stop before it
+                if a.city:
+                    race += ["--go-around"]           # ... and go round it (city: the full final project)
             if a.city:
                 race += ["--city"]
                 race[race.index("--label") + 1] = "CITY - " + race[race.index("--label") + 1]

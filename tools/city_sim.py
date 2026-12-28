@@ -278,7 +278,7 @@ def main() -> None:
             now = time.monotonic()
             sim.step(min(0.1, now - last))
             last = now
-            app.publish(sim.render(now))
+            app.publish_map(sim.render(now))
             time.sleep(max(0.0, 1 / 30 - (time.monotonic() - now)))
     except KeyboardInterrupt:
         pass

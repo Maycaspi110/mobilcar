@@ -76,6 +76,7 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         city_app=None,
         obstacles: bool = False,
         go_around: bool = False,
+        city_view=None,
     ):
         self._base_pipe = base_pipe
         # final project (--obstacles): any object on the road in front of the car -> stop, back up, go around
@@ -90,7 +91,9 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         # final project (--city): the simulated city's rules (mobilcar.city.CityState) and its traffic-control app
         self.city = city
         self.city_app = city_app
+        self.city_view = city_view          # tools.city_view.CityView: the map from above in the app
         self.city_reason = ""
+        self._t_prev = None
         # 2026-12-27 (--floor-guard, go.py race --fix 13): while driving blind (HOLD) at a lock towards a side where
         # the floor beyond the board is seen and the other side is board, steer to the other lock instead
         self.floor_guard = bool(floor_guard)
@@ -187,7 +190,7 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             self.obstacle_list = self.obstacle_detector.detect(orig_frame)
             self._obs_size = orig_frame.shape[:2]
             w0, v0 = float(res.command.wheel), float(res.command.speed)
-            w, v = self.avoider.update(t, w0, v0, self.obstacle_list)
+            w, v = self.avoider.update(t, w0, v0, self.obstacle_list, self.obstacle_detector.front_blocked)
             if (w, v) != (w0, v0):
                 res.command.wheel, res.command.speed = float(w), float(v)
                 self._base_pipe._set_history(t, wheel=float(w), speed=float(v))
@@ -195,14 +198,32 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
 
         # 2d) The simulated city (--city): red light, pedestrian, slow zone, emergency stop; only ever slows down
         #     (after 2e: a red light or the emergency stop also stops backing up / going around)
+        frame_dt = 0.0 if self._t_prev is None else max(0.0, min(0.2, t - self._t_prev))
+        self._t_prev = t
         if self.city is not None:
             w0, v0 = float(res.command.wheel), float(res.command.speed)
             note = self.avoider.reason if self.avoider is not None else ""
             _, v, self.city_reason = self.city.apply(w0, v0, res.command.state, note)
+            if self.avoider is not None and self.avoider.state == "BYPASS" and v != v0:
+                if v == 0.0:
+                    self.avoider.pause(frame_dt)                      # stopped half way round: the plan waits
+                else:
+                    v = v0                                            # yellow / slow zone: keep the plan's speed
             if v != v0:
                 res.command.speed = float(v)
                 self._base_pipe._set_history(t, speed=float(v))     # the delay model replays what is sent
                 res.detection.source += "/city"
+
+        if self.city_view is not None:
+            sp = float(res.command.speed)
+            v_cm = self.avoider._v(max(sp, 6.0)) if self.avoider is not None else 18.0 * max(0.0, sp - 5.0) / 10.0
+            if sp <= 5.0 and sp >= 0.0:
+                v_cm = 0.0
+            av = self.avoider
+            self.city_view.update(t, float(res.command.wheel), sp, v_cm, self.obstacle_list,
+                                  av.state if av is not None else "DRIVE",
+                                  (self.city_reason or (av.reason if av is not None else "")),
+                                  av.plan if av is not None else None)
 
         # 3) Feed display-only Map 19 (runs in background thread in live mode; zero steering effect)
         if self.mapped is not None:
@@ -249,32 +270,84 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             self.city_app.publish(res.overlay)
 
     def _draw_obstacles(self, image: np.ndarray) -> np.ndarray:
-        """A box round every object in the path (red = near: the car stops for it) and what the car does."""
+        """A red box round every object in the path, its distance, and what the car does about it."""
         out = image.copy()
-        sy, sx = out.shape[0] / self._obs_size[0], out.shape[1] / self._obs_size[1]
+        fh, fw = self._obs_size
+        sy, sx = out.shape[0] / fh, out.shape[1] / fw
+        det = self.obstacle_detector
+        k = out.shape[0] / det.H                                    # working rows -> picture rows
         for o in self.obstacle_list:
-            col = (0, 0, 255) if o.near else (0, 200, 255)
-            y1 = int(o.y_base * sy)
-            h = max(20, int((o.x1 - o.x0) * sx * 0.8))
-            cv2.rectangle(out, (int(o.x0 * sx), max(0, y1 - h)), (int(o.x1 * sx), y1), col, 3)
-            cv2.putText(out, "OBSTACLE" if o.near else "object", (int(o.x0 * sx), max(15, y1 - h - 6)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2, cv2.LINE_AA)
-        if self.avoider.reason:
-            cv2.putText(out, self.avoider.reason.upper(), (10, out.shape[0] - 75), cv2.FONT_HERSHEY_SIMPLEX, 0.75,
+            d = max(4.0, o.dist_cm)
+            base = int(o.y_base * sy)
+            # an object ~5 cm tall standing at its base: its top in the picture (the camera is 3.2 cm high)
+            top = int((det.HORIZON_ROW + (det.CAM_H - 5.0) * det.FOCAL / d) * k)
+            cx = (o.x0 + o.x1) / 2 * sx
+            half = max((o.x1 - o.x0) * sx / 2, 2.5 * det.FOCAL / d * k)   # at least ~5 cm wide
+            x0, x1 = int(cx - half), int(cx + half)
+            thick = 4 if o.near else 2
+            cv2.rectangle(out, (x0, max(0, top)), (x1, base), (0, 0, 255), thick, cv2.LINE_AA)
+            label = f"OBJECT {o.dist_cm:.0f} cm" + (" - STOP" if o.near else "")
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+            ly = max(th + 6, top - 6)
+            cv2.rectangle(out, (x0, ly - th - 6), (x0 + tw + 8, ly + 4), (0, 0, 255), -1)
+            cv2.putText(out, label, (x0 + 4, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+        av = self.avoider
+        if av.reason:
+            cv2.putText(out, av.reason.upper()[:60], (10, out.shape[0] - 75), cv2.FONT_HERSHEY_SIMPLEX, 0.65,
                         (0, 0, 255), 2, cv2.LINE_AA)
         return out
 
     def _draw_city(self, image: np.ndarray) -> np.ndarray:
-        """The city's traffic light (top right) and, when the city slows or stops the car, why."""
+        """In the camera picture (on the laptop only): the city's traffic light by the road, a stop line on red,
+        and a pedestrian crossing in front of the car on the zebra, so the city's events are seen where they are."""
         out = image.copy()
-        light = self.city.status()["light"]
+        h, w = out.shape[:2]
+        st = self.city.status()
+        light = st["light"]
+        layer = out.copy()
+        # the pedestrian: a zebra on the road ahead and a figure walking across it, left to right
+        if st["pedestrian_s"] > 0:
+            k = 1.0 - st["pedestrian_s"] / max(self.city.cfg.pedestrian_s, 0.1)
+            y0, y1 = int(0.60 * h), int(0.70 * h)
+            for j in range(-3, 4):
+                xa, xb = w / 2 + j * 0.07 * w, w / 2 + j * 0.10 * w        # wider near the car
+                poly = np.array([(xa - 0.022 * w, y0), (xa + 0.022 * w, y0), (xb + 0.03 * w, y1),
+                                 (xb - 0.03 * w, y1)], np.int32)
+                cv2.fillPoly(layer, [poly], (245, 245, 245), cv2.LINE_AA)
+            x = int((0.12 + 0.76 * k) * w)
+            base, tall = int(0.66 * h), int(0.34 * h)
+            col = (40, 40, 40)
+            head = (x, base - tall + int(0.05 * h))
+            cv2.circle(layer, head, int(0.045 * h), (60, 120, 200), -1, cv2.LINE_AA)
+            hip = (x, base - int(0.13 * h))
+            neck = (x, head[1] + int(0.05 * h))
+            cv2.line(layer, neck, hip, (200, 90, 40), int(0.045 * h), cv2.LINE_AA)       # body (a blue shirt)
+            sw = int(0.05 * h * math.sin(time.monotonic() * 9))
+            for s_ in (sw, -sw):
+                cv2.line(layer, hip, (x + s_, base), col, int(0.022 * h), cv2.LINE_AA)    # legs
+                cv2.line(layer, (x, neck[1] + 6), (x - s_, hip[1] - int(0.02 * h)), col, int(0.016 * h), cv2.LINE_AA)
+            cv2.putText(layer, "PEDESTRIAN", (x - 60, base + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255),
+                        2, cv2.LINE_AA)
+        # a red light: the stop line across the road
+        if light == "red":
+            cv2.line(layer, (int(0.22 * w), int(0.72 * h)), (int(0.78 * w), int(0.72 * h)), (250, 250, 250),
+                     int(0.025 * h), cv2.LINE_AA)
+        out = cv2.addWeighted(layer, 0.85, out, 0.15, 0)
+        # the traffic light by the right side of the road
+        px, top = int(0.93 * w), int(0.47 * h)            # below the HUD and the DET VIEW thumbnail
+        bw, bh = int(0.05 * w), int(0.21 * h)
+        cv2.line(out, (px, top + bh), (px, int(0.80 * h)), (60, 60, 60), max(3, int(0.010 * w)), cv2.LINE_AA)
+        cv2.rectangle(out, (px - bw // 2, top), (px + bw // 2, top + bh), (30, 30, 30), -1, cv2.LINE_AA)
         colours = {"red": (54, 67, 244), "yellow": (59, 235, 255), "green": (80, 175, 76)}
-        x = out.shape[1] - 30
-        for k, name in enumerate(("red", "yellow", "green")):
-            cv2.circle(out, (x, 50 + 26 * k), 10, colours[name] if light == name else (70, 70, 70), -1)
+        r = int(bh / 7.5)
+        for k_, name in enumerate(("red", "yellow", "green")):
+            c_ = (px, top + int(bh * (0.18 + 0.32 * k_)))
+            if light == name:
+                cv2.circle(out, c_, r + 5, colours[name], 2, cv2.LINE_AA)
+            cv2.circle(out, c_, r, colours[name] if light == name else (70, 70, 70), -1, cv2.LINE_AA)
         if self.city_reason:
-            cv2.putText(out, self.city_reason.upper(), (10, out.shape[0] - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
-                        (0, 0, 255), 2, cv2.LINE_AA)
+            cv2.putText(out, self.city_reason.upper(), (10, h - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2,
+                        cv2.LINE_AA)
         return out
 
     def redraw(self, frame, prev):
@@ -396,6 +469,7 @@ def run_offline(
     realtime: bool = False,
     obstacles: bool = False,
     go_around: bool = False,
+    city_view=None,
 ) -> Path:
     """Replay an existing recorded run synchronously through Demo 30.
     realtime: play it at the recording's own pace (for watching the city app without the car)."""
@@ -418,6 +492,7 @@ def run_offline(
         city_app=city_app,
         obstacles=obstacles,
         go_around=go_around,
+        city_view=city_view,
     )
     if city_app is not None:
         render_overlay = True                                   # the app shows the overlay
@@ -498,13 +573,16 @@ def main() -> None:
                     help="with --obstacles: after stopping, back up (the last commands backwards) and go round it")
     args = ap.parse_args()
 
-    city = city_app = None
+    city = city_app = city_view = None
     if args.city:
         from mobilcar.city import CityState
         from tools.city_app import CityApp
         city = CityState()
         city_app = CityApp(city)
         city_app.start(args.city_port)
+        from tools.city_view import CityView
+        city_view = CityView(city)                     # the map from above, drawn in the app's own thread
+        city_app.show_map(city_view)
         print(f"City traffic control: http://localhost:{args.city_port}")
 
     board_cm = (float(args.board_cm[0]), float(args.board_cm[1])) if args.board_cm else None
@@ -528,6 +606,7 @@ def main() -> None:
             realtime=args.realtime,
             obstacles=args.obstacles,
             go_around=args.go_around,
+            city_view=city_view,
         )
         print(f"Demo 30 offline results saved to {out}")
         return
@@ -553,6 +632,7 @@ def main() -> None:
         city_app=city_app,
         obstacles=args.obstacles,
         go_around=args.go_around,
+        city_view=city_view,
     )
 
     orig_factory = asg_engine.make_pipeline

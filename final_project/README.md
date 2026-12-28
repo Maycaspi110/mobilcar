@@ -116,7 +116,7 @@ Still to be drawn on it: a white stop line (left), yellow speed bumps (right) an
 These are real markings that the camera can find: white stripes across the lane, and strong yellow.
 Next: stop for a red light **at the stop line**, and slow down at the bumps and the crosswalk by themselves.
 
-## Stage 2 + 4: any object on the road: see it, slow down, stop before it (2026-12-28, second version)
+## Stage 2 + 4: any object on the road: see it, stop before it, go round it (2026-12-28)
 **With the car** (first goal: see the object in front and stop before it):
 ```
 python go.py obstacles
@@ -140,7 +140,7 @@ clean laps it would have stopped every 1-2 seconds for the board's far edge and 
   road goes on clearly further on both sides, or a big step on one side in the middle of the picture (an object next
   to a lane line).
 - Not an obstacle: the board's far edge (right above its "base" is still bright board colour), jags in that edge.
-- Only in the strip the car drives through; near = it stands at row 126 of 180 or lower; 3 frames in a row.
+- Only in the strip the car drives through; near = it stands at row 124 of 180 or lower (~16 cm); 3 frames in a row.
 
 **Measured** (a stop = 3 near frames in a row):
 
@@ -153,14 +153,39 @@ clean laps it would have stopped every 1-2 seconds for the board's far edge and 
 | `drive.py --video outputs/run_20261228_154204 --obstacles` (the whole program) | brake at video frame 880 (35.2 s), then speed 0 until the end |
 
 **What the car does** (`src/mobilcar/avoid.py`, `ObstacleAvoider`):
-1. an object in the path further away: speed at most 13 (the slowest it still drives), until 1 s after it is gone;
+1. an object in the path further away: speed at most 13, until 1 s after it is gone; meanwhile its distance in
+   the picture gives the car's real speed in cm/s (only frames from 0.5 s after a speed change: the camera is late);
 2. near: **stop**: a short brake (0.15 s of reverse, only if it was moving), then speed 0;
-3. it **waits** until the object is taken away, then the lane driving goes on.
-With `drive.py --go-around` (not used by `go.py`): after stopping it backs up (the last commands replayed backwards)
-and goes round it on the freer side, as in the first version.
-Reverse (for the brake): `CarConfig.asg_reverse_max` (`drive.py --obstacles` sets 30, the same as manual driving's).
-Still to check on the real car: how far before the object it really stops (the goal: at least 2 cm).
-Tests: `tests/test_avoid.py`.
+3. **look** (1.2 s, standing still): if it was taken away, it drives on; else it measures the object (distance,
+   left and right edge, from the frames of the last half second);
+4. `go.py obstacles`: it **waits** until the object is taken away.
+   `go.py city` (`drive.py --go-around`): it **plans a way round** (`plan_bypass`, in a thread, ~1 s): a small
+   simulation of the car (rear axle, turning radius at full lock 14 / 16 cm, a bit more than measured, its
+   outline 7.5 x 4.8 cm) tries every manoeuvre of the shape
+   *back straight -> back with the wheels turned away from the side (the nose turns towards it: the angle is
+   fixed) -> out at full lock -> straighten -> past it -> back in -> level* and keeps the shortest one that keeps
+   2 cm from the object (taken as at least 7 x 7 cm: the camera sees only its base). Both sides are planned; the
+   cheaper wins (the left, the overtaking side, or the one with more room, by 10 %). Then it drives the plan,
+   each step for its length / the measured speed; something near in front again (from "past it" on): stop, look,
+   plan again; after 3 tries, or when there is no way round: "road blocked", it waits.
+   A red light or a pedestrian half way round: it stops, and the plan waits (`ObstacleAvoider.pause`).
+
+**Tested in a closed loop** (`tests/sim_bypass.py`, no pictures: the car's kinematics, a box on the road, a
+detector that sees it with the camera's delay): 90 of 90 runs go round without touching it and end in the lane,
+straight (delay 0.3 / 0.4 / 0.5 s; the car 0.75 / 1.0 / 1.3 x as fast as it thinks; its turning radius 0.9 / 1.0 x;
+the object 0 / 1.5 / 3 cm off the middle either way). It stops 2.6-5.5 cm before the object. Not yet on the car.
+
+### The app: one screen (`go.py city`)
+`tools/city_app.py`: **the car's camera** | **the city from above** | the buttons.
+- In the camera picture (on the laptop only, `drive.py` `_draw_city`, `_draw_obstacles`): the traffic light by the
+  road (and a stop line on red), on "Pedestrian" a zebra and a pedestrian walking across in front of the car, a
+  **red box round every object** with its distance ("OBJECT 12 cm - STOP"), and what the car does.
+- From above (`tools/city_view.py`): May's drawn board (as in `go.py city-sim`), the traffic light, the car, the
+  pedestrian crossing in front of it, the object at its measured distance ahead.
+  **Where the car is, is an estimate**: speed x time along the road, pulled a little towards bends that fit the
+  steering. On recorded runs the steering alone did not show where on the board it was, so: **click on the map
+  where the car really is** (e.g. at the start), and "Direction" switches the way it drives.
+- `go.py city-try` / `obstacles-try`: the same screen on a recording (no car); `go.py city-sim`: the map only.
 
 ### Recordings used (manual driving, `python go.py`, press **Rec** on the page)
 - `outputs/web_manual_20261228_144409`: a red bottle, a white box, a cottage-cheese cup, an earbuds case;

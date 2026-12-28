@@ -1,195 +1,410 @@
-"""Final project (branch The-finel-project, 2026-12-28): stop for an object on the road, back up, drive around it.
+"""Final project (branch The-finel-project, 2026-12-28): an object on the road: slow down, stop before it, and (with
+go_around) plan a way round it, backing up first when there is not enough room, and drive it.
 
-The lane driving (Steady Drive) decides wheel and speed every frame; while an object is close in the car's path
+The lane driving (Steady Drive) decides wheel and speed every frame; while an object is in the car's path
 (mobilcar.obstacle_detector.BoardObstacleDetector) this takes over:
 
-    DRIVE --(object near, CONFIRM frames in a row)--> STOP --+--(go_around off, the default)--> HOLD --(clear)--> DRIVE
-                                                             +--(go_around on)--> BACK --> WAIT --+--(clear)--> DRIVE
-                                                                                                  +--> AROUND --> DRIVE
-- Seen further away in the path (not near yet): speed at most CAUTION_SPEED, so it can stop in time.
-- STOP: first a short brake (BRAKE_S of reverse, only if it was moving), then speed 0.
-- HOLD (2026-12-28, first goal of the final project: see it and stop before it): it stays stopped until the
-  object is taken away, then it drives on.
-- STOP: speed 0 for STOP_S, so the car stands still.
-- BACK: the last commands, replayed backwards: the same wheel, the car driving backwards, so it goes back along the
-  way it came (BACK_S seconds of driving). Speed below 0 = reverse (car_link, CarConfig.asg_reverse_max).
-- WAIT: speed 0 for WAIT_S; if the object is gone (someone took it away) the car simply drives on.
-- AROUND: out to the side with more free road, past the object, back in; then the lane driving takes over again.
-  An object seen near again on the way: STOP again; after MAX_TRIES the car stays stopped ("road blocked").
-The times are first guesses for speed ~16 on the pink board; they are constants here so they are easy to tune.
+    DRIVE --(object near, CONFIRM frames in a row)--> STOP --> LOOK --+--(it was taken away)--> DRIVE
+                                                                      +--(go_around off, the default)--> HOLD --(clear)--> DRIVE
+                                                                      +--(a plan)--> BYPASS --> DRIVE
+                                                                      +--(no plan / MAX_TRIES)--> BLOCKED --(clear)--> DRIVE
+- Seen further away in the path: speed at most CAUTION_SPEED, so it can stop in time. While it comes nearer, its
+  distance in the picture gives the car's real speed in cm/s (the plan's times need it).
+- STOP: a short brake (BRAKE_S of reverse, only if it was moving), then speed 0. LOOK: it stands still for LOOK_S and
+  measures the object (distance, left and right edge) from the frames of the last half second.
+- The plan (plan_bypass): a small simulation of the car (rear axle, turning radius at full lock, its outline) tries
+  every short manoeuvre of the same shape and keeps the shortest one that does not touch the object:
+      back straight (b cm)  ->  back with the wheels turned AWAY from the side (c cm: the nose turns towards the side:
+      this fixes the angle)  ->  out at full lock (a)  ->  straighten (the heading back to the road's)  ->  past it
+      ->  back in at full lock  ->  straighten  ->  the lane driving takes over.
+  It passes on the side with more room (the left, the overtaking side, when it is the same).
+- BYPASS drives the plan, each step for length / speed. Something near in front again on the way: STOP and LOOK again.
+Speed below 0 = reverse (car_link, CarConfig.asg_reverse_max; drive.py --obstacles turns it on).
 """
 
 from __future__ import annotations
 
+import math
+import threading
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+import numpy as np
 
 
 @dataclass
 class AvoidConfig:
     confirm: int = 3            # frames in a row with a near object before stopping
-    go_around: bool = False     # False: stop and wait until the object is taken away (no backing up)
+    go_around: bool = False     # False: stop and wait until the object is taken away
     brake_s: float = 0.15       # STOP: this long reverse first = the speed controller's brake (0 = off)
     caution_frames: int = 2     # an object in the path further away, this many frames in a row ...
     caution_speed: float = 13.0 # ... = at most this speed (the slowest the car still drives) ...
     caution_hold_s: float = 1.0 # ... for this long after it was last seen
     stop_s: float = 0.6
-    back_s: float = 1.0         # seconds of the last driving to replay backwards
-    back_speed: float = 45.0    # % of the reverse range (car_link: 0x80 - (deadzone .. asg_reverse_max))
-    esc_tap_s: float = 0.12     # many RC speed controllers reverse only after "tap back, neutral, back": the first
-                                # back tap only brakes; this tap + an equal neutral pause come first (0 = off)
-    wait_s: float = 0.8
-    clear_frames: int = 6       # frames in a row without a near object = the road is clear
-    out_s: float = 0.9          # AROUND: steer out ...
-    pass_s: float = 1.0         # ... straight past it ...
-    in_s: float = 0.9           # ... and steer back in
-    around_wheel: float = 38.0  # how far from straight (50) while going out / in
-    around_speed: float = 15.0
+    look_s: float = 1.2         # LOOK: standing still, the object measured from the frames of its last 0.5 s
+    clear_frames: int = 6       # frames in a row with nothing near in front = the road is clear
     max_tries: int = 3
+    # --- the car (car_calibration/results/main, simulator/app/sim/config/car_real_board.yaml)
+    r_right_cm: float = 14.0    # turning radius at full lock (rear axle), a little more than measured (12.5 / 14.6):
+    r_left_cm: float = 16.0     # the real car turns tighter, so it goes further sideways than planned (safe)
+    cam_x_cm: float = 3.6       # the camera in front of the rear axle
+    front_cm: float = 5.5       # the car's outline from the rear axle: front, rear, half width
+    rear_cm: float = 2.0
+    half_w_cm: float = 2.4
+    # --- the object, as the camera cannot see all of it (only its base, from the front)
+    obj_min_w_cm: float = 7.0   # at least this wide (the earbuds case: ~6)
+    obj_depth_cm: float = 7.0   # and this long
+    margin_cm: float = 2.0      # free space kept round it
+    max_side_cm: float = 16.0   # never further than this sideways (the road)
+    # --- driving the plan
+    speed: float = 15.0         # forward speed while going round (full lock needs ~15: fix 13's lock floor)
+    back_speed: float = 45.0    # % of the reverse range (car_link: 0x80 - (deadzone .. asg_reverse_max))
+    v_cm_s: float = 18.0        # the car's speed at `speed` when it could not be measured (2026-12-28: ~18-21)
+    v_back_ratio: float = 0.8   # reverse speed / forward speed (not measured: reverse is slow on these ESCs)
+    esc_tap_s: float = 0.12     # many RC speed controllers reverse only after "tap back, neutral, back"
+    safety_cm: float = 8.0      # going round, from "past it" on: something nearer than this in front = stop again,
+    latency_s: float = 0.5      # ... once the step has run this long (the camera shows the past: ~0.3-0.5 s)
     history_s: float = 3.0
 
 
+@dataclass
+class Step:
+    """One step of a plan: steer -1 (full left) .. +1 (full right), forward (+1) or back (-1), cm of driving."""
+
+    steer: float
+    direction: int
+    cm: float
+    what: str
+
+
+@dataclass
+class Plan:
+    side: int                   # -1 = round on the left, +1 = on the right
+    steps: list[Step] = field(default_factory=list)
+    back_cm: float = 0.0
+    side_cm: float = 0.0        # how far sideways at most
+    cost: float = 0.0           # cm of driving, backing up counted more
+
+    def text(self) -> str:
+        s = "left" if self.side < 0 else "right"
+        return (f"reverse {self.back_cm:.0f} cm, then " if self.back_cm >= 1 else "") + f"round it on the {s}"
+
+
+# ------------------------------------------------------------------------------------------------- the planner
+def _corners(x: float, y: float, psi: float, c: AvoidConfig) -> np.ndarray:
+    """The car's 4 corners (x forward, y right) at rear-axle pose (x, y, psi); psi > 0 = turned right."""
+    ca, sa = math.cos(psi), math.sin(psi)
+    pts = np.array([(c.front_cm, -c.half_w_cm), (c.front_cm, c.half_w_cm), (-c.rear_cm, c.half_w_cm),
+                    (-c.rear_cm, -c.half_w_cm)])
+    return np.c_[x + pts[:, 0] * ca - pts[:, 1] * sa, y + pts[:, 0] * sa + pts[:, 1] * ca]
+
+
+def _hits(corners: np.ndarray, box: tuple[float, float, float, float]) -> bool:
+    """Do the car's outline and the box (x0, x1, y0, y1) overlap? (separating axes of both rectangles)"""
+    x0, x1, y0, y1 = box
+    if corners[:, 0].max() < x0 or corners[:, 0].min() > x1 or corners[:, 1].max() < y0 or corners[:, 1].min() > y1:
+        return False                                      # the bounding boxes do not even overlap
+    bx = np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    for poly in (corners, bx):
+        for k in range(4):
+            e = poly[(k + 1) % 4] - poly[k]
+            n = np.array([-e[1], e[0]])
+            pa, pb = corners @ n, bx @ n
+            if pa.max() < pb.min() or pb.max() < pa.min():
+                return False
+    return True
+
+
+def _drive(pose, step: Step, c: AvoidConfig, box, ds: float = 1.0):
+    """Drive one step from pose; returns (new pose, touched the box, largest |y|)."""
+    x, y, psi = pose
+    r = c.r_right_cm if step.steer > 0 else c.r_left_cm
+    k = step.steer / r                                  # curvature, + = to the right
+    n = max(1, int(math.ceil(step.cm / ds)))
+    d = step.direction * step.cm / n
+    hit, ymax = False, abs(y)
+    for _ in range(n):
+        x += d * math.cos(psi + k * d / 2)
+        y += d * math.sin(psi + k * d / 2)
+        psi += k * d
+        ymax = max(ymax, abs(y))
+        if box is not None and _hits(_corners(x, y, psi, c), box):
+            hit = True
+    return (x, y, psi), hit, ymax
+
+
+def object_box(dist_cm: float, left_cm: float, right_cm: float, c: AvoidConfig) -> tuple[float, float, float, float]:
+    """The object as a box in the car's frame (rear axle, x forward, y right), with the margin round it."""
+    mid, half = (left_cm + right_cm) / 2, max((right_cm - left_cm) / 2, c.obj_min_w_cm / 2)
+    x0 = c.cam_x_cm + dist_cm
+    return (x0 - c.margin_cm, x0 + c.obj_depth_cm + c.margin_cm, mid - half - c.margin_cm, mid + half + c.margin_cm)
+
+
+def plan_bypass(dist_cm: float, left_cm: float, right_cm: float, side: int, c: AvoidConfig) -> Plan | None:
+    """The shortest manoeuvre of the shape above round the object on `side`, or None."""
+    box = object_box(dist_cm, left_cm, right_cm, c)
+    r_out = c.r_right_cm if side > 0 else c.r_left_cm
+    r_in = c.r_left_cm if side > 0 else c.r_right_cm
+    best, best_cost = None, float("inf")
+    for b in np.arange(0.0, 25.1, 2.5):                     # back straight
+        for cc in np.arange(0.0, 12.1, 3.0):                 # back with the wheels away from the side
+            p0, hit, _ = _drive((0.0, 0.0, 0.0), Step(0.0, -1, b, ""), c, box)
+            p0, hit2, _ = _drive(p0, Step(-side, -1, cc, ""), c, box)
+            if hit or hit2:
+                continue
+            for a in np.arange(2.0, 26.1, 1.0):              # out at full lock
+                steps = [Step(0.0, -1, float(b), "back"), Step(-float(side), -1, float(cc), "back, turning")]
+                out = Step(float(side), 1, float(a), "out")
+                p1, h1, y1 = _drive(p0, out, c, box)
+                # straighten: the heading back to 0 (the road's), on the other lock
+                straighten = Step(-float(side), 1, abs(p1[2]) * r_in, "straighten")
+                p2, h2, y2 = _drive(p1, straighten, c, box)
+                if h1 or h2 or max(y1, y2) > c.max_side_cm or abs(p2[1]) < 1.0:
+                    continue
+                # past it: until the rear clears the box's far side, with room for turning back in
+                past = max(0.0, box[1] + c.rear_cm + 1.0 - p2[0])
+                p3, h3, y3 = _drive(p2, Step(0.0, 1, past, "past it"), c, box)
+                if h3:
+                    continue
+                # back in: two arcs that take it back to y = 0 with the heading 0
+                shift = abs(p3[1])
+                ang = math.acos(max(-1.0, 1.0 - shift / (r_in + r_out)))   # each arc: r (1 - cos ang)
+                back_in = Step(-float(side), 1, ang * r_in, "back in")
+                p4, h4, _ = _drive(p3, back_in, c, box)
+                level = Step(float(side), 1, ang * r_out, "level")
+                p5, h5, _ = _drive(p4, level, c, box)
+                if h4 or h5:
+                    continue
+                cost = 2.0 * b + 2.5 * cc + a + straighten.cm + back_in.cm + level.cm + 0.5 * past
+                if cost < best_cost:
+                    best_cost = cost
+                    best = Plan(side, [s for s in steps + [out, straighten, Step(0.0, 1, past, "past it"),
+                                                           back_in, level] if s.cm > 0.05],
+                                float(b + cc), float(max(y1, y2, shift)), float(cost))
+                break                                        # a longer `a` only costs more
+    return best
+
+
+# ------------------------------------------------------------------------------------------------- the driver
 class ObstacleAvoider:
     def __init__(self, cfg: AvoidConfig | None = None):
         self.cfg = cfg or AvoidConfig()
         self.state = "DRIVE"
         self.t0 = 0.0
         self.seen = 0               # frames in a row with a near object
-        self.clear = 0              # ... without
-        self.side = 1               # +1 = go round on the right, -1 = on the left
+        self.clear = 0              # ... with nothing near in front
         self.tries = 0
-        self.history: deque[tuple[float, float, float]] = deque()   # (t, wheel, speed) sent while driving
-        self.replay: list[tuple[float, float]] = []                 # BACK: (duration, wheel), newest first
         self.reason = ""
-        self.braking = False
+        self.plan: Plan | None = None
+        self.step_i = 0
+        self.step_t0 = 0.0
         self.far_seen = 0
         self.caution_until = -1.0
         self.moving = False         # the last command sent while driving had speed > 0
+        self.braking = False
+        self.v_meas: float | None = None                           # cm/s at self.v_speed, from the approach
+        self.v_speed = 0.0
+        self.approach: deque[tuple[float, float, float]] = deque()  # (t, dist cm, speed sent) while driving
+        self.looks: deque[tuple[float, float, float, float]] = deque()  # (t, dist, left, right) while LOOK
+        self.history: deque[tuple[float, float, float]] = deque()   # (t, wheel, speed) sent while driving
+        self._planner: threading.Thread | None = None
 
     def _enter(self, state: str, t: float) -> None:
         self.state, self.t0 = state, t
 
-    def update(self, t: float, wheel: float, speed: float, obstacles) -> tuple[float, float]:
+    # ---------------------------------------------------------------- speeds
+    def _v(self, speed: float) -> float:
+        """cm/s at a forward speed %: the measured one scaled (the car does not move below ~5 %)."""
+        c = self.cfg
+        if self.v_meas is not None and self.v_speed > 5.0:
+            return max(6.0, self.v_meas * (speed - 5.0) / (self.v_speed - 5.0))
+        return max(6.0, c.v_cm_s * (speed - 5.0) / (c.speed - 5.0))
+
+    def _measure_speed(self) -> None:
+        """The approach: distance against time while it drove at one speed -> cm/s (a least-squares slope)."""
+        pts = list(self.approach)
+        if len(pts) < 5:
+            return
+        sp = pts[-1][2]
+        changed = max((p[0] for p in pts if abs(p[2] - sp) >= 0.5), default=-1e9)
+        # the camera shows the past: only frames from LATENCY_S after the last speed change show this speed
+        pts = [p for p in pts if p[0] >= changed + self.cfg.latency_s and 6.0 < p[1] < 30.0]
+        if len(pts) < 5 or pts[-1][0] - pts[0][0] < 0.25:
+            return
+        t = np.array([p[0] for p in pts])
+        d = np.array([p[1] for p in pts])
+        slope = float(np.polyfit(t - t[0], d, 1)[0])
+        if 6.0 <= -slope <= 40.0:
+            self.v_meas, self.v_speed = -slope, sp
+
+    # ---------------------------------------------------------------- every frame
+    def update(self, t: float, wheel: float, speed: float, obstacles, front_blocked: bool = False
+               ) -> tuple[float, float]:
         """obstacles: this frame's BoardObstacle list (nearest first). Returns the (wheel, speed) to send."""
         c = self.cfg
         near = next((o for o in obstacles if o.near), None)
+        self.seen = self.seen + 1 if near is not None else 0
+        self.clear = self.clear + 1 if (not obstacles and not front_blocked) else 0   # nothing in the path
         self.far_seen = self.far_seen + 1 if obstacles else 0
         if self.far_seen >= c.caution_frames:
             self.caution_until = t + c.caution_hold_s
-        self.seen = self.seen + 1 if near is not None else 0
-        self.clear = self.clear + 1 if near is None else 0
         dt = t - self.t0
 
-        # while turning out round it the object is still in sight: only a new block after that counts
-        watching = self.state == "DRIVE" or (self.state == "AROUND" and dt >= c.out_s)
-        if self.state == "AROUND" and not watching:
-            self.seen = 0
-        if watching and self.seen >= c.confirm:
-            self.tries += 1
-            if self.tries > c.max_tries:
-                self._enter("BLOCKED", t)
-            else:
-                self.side = 1 if near.free_right >= near.free_left else -1
+        if self.state == "DRIVE":
+            if self.seen >= c.confirm:
+                self.tries += 1
                 self.braking = self.moving and c.brake_s > 0
+                self._measure_speed()
                 self._enter("STOP", t)
                 dt = 0.0
-
-        if self.state == "DRIVE":
-            self.reason = ""
-            if t < self.caution_until and speed > c.caution_speed:
-                speed = c.caution_speed
-                self.reason = "object ahead: slow"
-            self.moving = speed > 0.0
-            if speed > 0.0:
-                self.history.append((t, wheel, speed))
-                while self.history and t - self.history[0][0] > c.history_s:
-                    self.history.popleft()
-            return wheel, speed
-
-        if self.state == "BLOCKED":
-            self.reason = "road blocked: waiting"
-            if self.clear >= c.clear_frames:
-                self.tries = 0
-                self._enter("DRIVE", t)
+            else:
+                self.reason = ""
+                if t < self.caution_until and speed > c.caution_speed:
+                    speed = c.caution_speed
+                    self.reason = "object ahead: slow"
+                self.moving = speed > 0.0
+                if obstacles and speed > 0.0:
+                    self.approach.append((t, obstacles[0].dist_cm, speed))
+                while self.approach and t - self.approach[0][0] > 2.0:
+                    self.approach.popleft()
+                if speed > 0.0:
+                    self.history.append((t, wheel, speed))
+                    while self.history and t - self.history[0][0] > c.history_s:
+                        self.history.popleft()
                 return wheel, speed
-            return 50.0, 0.0
 
         if self.state == "STOP":
             self.reason = "obstacle ahead: stopping"
             if dt >= c.stop_s:
-                if not c.go_around:
-                    self._enter("HOLD", t)
-                    return 50.0, 0.0
-                self.replay = self._backwards(c.back_s)
-                self._enter("BACK", t)
+                self.looks.clear()
+                self._enter("LOOK", t)
+                return 50.0, 0.0
             if self.braking and dt < c.brake_s:
                 return 50.0, -c.back_speed                  # brake
             return 50.0, 0.0
 
-        if self.state == "HOLD":
-            self.reason = "obstacle ahead: stopped, waiting"
-            if self.clear >= c.clear_frames:
-                self.tries = 0
-                self.history.clear()
-                self.moving = False
-                self._enter("DRIVE", t)
-                self.reason = ""
-                return wheel, speed
-            return 50.0, 0.0
-
-        if self.state == "BACK":
-            self.reason = "obstacle ahead: backing up"
-            if dt < c.esc_tap_s:
-                return 50.0, -c.back_speed                  # the speed controller's "tap back"
-            if dt < 2 * c.esc_tap_s:
-                return 50.0, 0.0                            # ... neutral
-            left = dt - 2 * c.esc_tap_s
-            for dur, w in self.replay:
-                if left < dur:
-                    return w, -c.back_speed
-                left -= dur
-            self._enter("WAIT", t)
-            return 50.0, 0.0
-
-        if self.state == "WAIT":
+        if self.state == "LOOK":
             self.reason = "obstacle ahead: looking"
-            if dt < c.wait_s:
+            if near is not None:
+                self.looks.append((t, near.dist_cm, near.left_cm, near.right_cm))
+            elif front_blocked:                                 # right at the bumper: its base is below the picture
+                self.looks.append((t, 5.0, -c.obj_min_w_cm / 2, c.obj_min_w_cm / 2))
+            if dt < c.look_s:
                 return 50.0, 0.0
             if self.clear >= c.clear_frames:
-                self.tries = 0
-                self.history.clear()
-                self._enter("DRIVE", t)
-                self.reason = ""
-                return wheel, speed
-            self._enter("AROUND", t)
-            self.seen = 0
-            dt = 0.0
+                return self._drive_on(t, wheel, speed)
+            if not c.go_around:
+                self._enter("HOLD", t)
+                return 50.0, 0.0
+            if self.tries > c.max_tries:
+                self._enter("BLOCKED", t)
+                return 50.0, 0.0
+            self._start_planning(t, obstacles)
+            self._enter("PLAN", t)
+            return 50.0, 0.0
 
-        if self.state == "AROUND":
-            self.reason = "going around the obstacle on the " + ("right" if self.side > 0 else "left")
-            if dt < c.out_s:
-                return 50.0 + self.side * c.around_wheel, c.around_speed
-            if dt < c.out_s + c.pass_s:
-                return 50.0, c.around_speed
-            if dt < c.out_s + c.pass_s + c.in_s:
-                return 50.0 - self.side * c.around_wheel, c.around_speed
-            self.tries = 0
-            self.history.clear()
-            self._enter("DRIVE", t)
-            self.reason = ""
-            return wheel, speed
+        if self.state == "PLAN":                                # the plan is made in a thread: the loop goes on
+            self.reason = "obstacle ahead: planning the way round"
+            if self._planner is not None and self._planner.is_alive():
+                return 50.0, 0.0
+            self._planner = None
+            if self.plan is None:
+                self._enter("BLOCKED", t)
+                return 50.0, 0.0
+            self.step_i, self.step_t0 = 0, t
+            self._enter("BYPASS", t)
+
+        if self.state in ("HOLD", "BLOCKED"):
+            self.reason = "obstacle ahead: stopped, waiting" if self.state == "HOLD" else "road blocked: waiting"
+            if self.clear >= c.clear_frames:
+                return self._drive_on(t, wheel, speed)
+            return 50.0, 0.0
+
+        if self.state == "BYPASS":
+            return self._bypass(t, near, front_blocked, wheel, speed)
         return wheel, speed
 
-    def _backwards(self, seconds: float) -> list[tuple[float, float]]:
-        """The last `seconds` of driving, newest first, as (duration, wheel)."""
-        h = list(self.history)
-        out, total = [], 0.0
-        for (t1, w1, _), (t0, _, _) in zip(reversed(h[1:]), reversed(h[:-1])):
-            d = min(t1 - t0, 0.2)
-            out.append((d, w1))
-            total += d
-            if total >= seconds:
-                break
-        if total < seconds:
-            out.append((seconds - total, 50.0))       # not enough history: straight back for the rest
-        return out
+    def pause(self, dt: float) -> None:
+        """The city stopped the car half way round (red light, pedestrian): the current step waits."""
+        if self.state == "BYPASS":
+            self.step_t0 += dt
+
+    def _drive_on(self, t: float, wheel: float, speed: float) -> tuple[float, float]:
+        self.tries = 0
+        self.history.clear()
+        self.approach.clear()
+        self.moving = False
+        self.plan = None
+        self._enter("DRIVE", t)
+        self.reason = ""
+        return wheel, min(speed, self.cfg.caution_speed)
+
+    def _start_planning(self, t: float, obstacles) -> None:
+        self.plan = None
+        args = self._plan_inputs(t, obstacles)
+        if args is None:
+            self._planner = None
+            return
+
+        def work():
+            self.plan = self._make_plan(*args)
+        self._planner = threading.Thread(target=work, daemon=True, name="bypass-plan")
+        self._planner.start()
+
+    def wait_plan(self) -> None:
+        """Tests and offline replays: wait for the planning thread."""
+        if self._planner is not None:
+            self._planner.join()
+
+    def _plan_inputs(self, t: float, obstacles):
+        c = self.cfg
+        recent = [q for q in self.looks if t - q[0] <= 0.5] or list(self.looks)
+        if not recent:
+            return None
+        dist = float(np.median([q[1] for q in recent]))
+        left = float(np.median([q[2] for q in recent]))
+        right = float(np.median([q[3] for q in recent]))
+        o = next((o for o in obstacles if o.near), None)
+        # the side with more room; the left (overtaking) unless the right has clearly more
+        room_l, room_r = (o.free_left, o.free_right) if o is not None else (0.5, 0.5)
+        mid = (left + right) / 2
+        first = 1 if (room_r > room_l + 0.1 or mid < -1.0) else -1
+        return dist, left, right, first
+
+    def _make_plan(self, dist: float, left: float, right: float, first: int) -> Plan | None:
+        c = self.cfg
+        plans = [p for p in (plan_bypass(dist, left, right, side, c) for side in (-1, 1)) if p is not None]
+        if not plans:
+            return None
+        # the cheaper side; the overtaking side (left) or the one with more room wins when close (10 %)
+        return min(plans, key=lambda p: p.cost * (0.9 if p.side == first else 1.0))
+
+    def _bypass(self, t: float, near, front_blocked: bool, wheel: float, speed: float) -> tuple[float, float]:
+        c = self.cfg
+        p = self.plan
+        st = p.steps[self.step_i]
+        fwd = st.direction > 0
+        v = self._v(c.speed) if fwd else self._v(c.speed) * c.v_back_ratio
+        dt = t - self.step_t0
+        tap = 0.0
+        if not fwd and (self.step_i == 0 or p.steps[self.step_i - 1].direction > 0) and c.esc_tap_s > 0:
+            tap = 2 * c.esc_tap_s                                # "tap back, neutral" before the first reverse
+        self.reason = f"going round: {st.what} ({p.text()})"
+        late = st.what in ("past it", "back in", "level") and dt > c.latency_s
+        if fwd and late and near is not None and near.dist_cm <= c.safety_cm:
+            self.braking = True                                   # something in front again: stop and look
+            self._enter("STOP", t)
+            self.tries += 1
+            return 50.0, -c.back_speed
+        if dt >= tap + st.cm / v:
+            self.step_i += 1
+            self.step_t0 = t
+            if self.step_i >= len(p.steps):
+                return self._drive_on(t, wheel, speed)
+            return self._bypass(t, near, front_blocked, wheel, speed)
+        if dt < c.esc_tap_s and tap:
+            return 50.0, -c.back_speed
+        if dt < tap:
+            return 50.0, 0.0
+        w = 50.0 + 50.0 * st.steer
+        return w, (c.speed if fwd else -c.back_speed)
