@@ -1,21 +1,24 @@
-# Final project: two cars at once that recognise objects
+# Final project: a city simulation run from an app, with real object detection
 
 This branch (`The-finel-project`) extends Ex4 "The Amazing Race". In Ex4 one car follows a lane around a board as fast as it can.
-In the final project **two cars drive on the board at the same time**, and each one recognises certain objects.
-Changed 2026-12-28: no city, no traffic lights, no roundabout.
-More features may be added later.
+In the final project the car drives through a **simulated city**: the traffic lights, the pedestrians and the speed zones are virtual,
+run from a **traffic-control app** on the laptop, while **real objects** on the board are found by the car's camera.
 The Ex4 hand-in stays as it is on `main`. Everything for the final project is added here.
+(2026-12-28: the earlier ideas, a physical city or two cars at once, were dropped. Two cars need two laptops or a second Wi-Fi adapter.)
 
 ## Goal
-1. **Two cars at the same time**, each driving its own lane on its own.
-2. **Recognising objects** in each car's camera: which objects is still to be decided (for example the other car, or an object that blocks the lane).
-3. A possible reaction to an object that blocks the lane: stop and back up, replaying the last seconds of commands backwards (the camera looks forward only).
+1. **One command starts everything**: the car drives on its own (Steady Drive), and the traffic-control app opens on the laptop **next to the live video**.
+2. **The app runs the city** (virtual, no physical props):
+   - a traffic light: red / yellow / green, by hand or on a timer;
+   - a pedestrian crossing: the car slows down and stops until the pedestrian has crossed;
+   - a slow zone (e.g. a school): a lower top speed;
+   - an emergency stop.
+3. **The app shows what the car gets from the laptop**: Wheel %, Speed %, the state (driving / stopped / backing up) and **why** (red light, pedestrian, object ahead ...).
+4. **Real objects**: an object of any colour or shape that blocks the lane ahead is found in the camera picture (classic image processing).
+   The car stops and backs up, replaying the last seconds of commands backwards (the camera looks forward only; nothing is behind the car).
+5. Later, if there is time: a stop line drawn on the board, so that the car stops for a red light at the right place.
 
 All of it uses classic image processing with OpenCV and NumPy, which are already in `requirements.txt`. No neural network (no YOLO) and no new libraries.
-
-**Two cars, one laptop each.** Every car is its own Wi-Fi network (`WL_FPV_CAR_...`) with the same address (172.16.11.1).
-A laptop with one Wi-Fi card can join only one car, so the plan is two laptops, one per car, each running `go.py`.
-One laptop with a second USB Wi-Fi adapter would also work, but the code would have to bind each car to its own network card.
 
 ## How we work
 - Every feature is first tested **on recorded video** (no car), then in the simulator, and only then on the real car.
@@ -27,9 +30,9 @@ One laptop with a second USB Wi-Fi adapter would also work, but the code would h
 |---|---|---|
 | 1 | Lane image accuracy, measured on recorded runs | done (2026-12-28), see below |
 | 2 | Object detection on recorded video: extend `src/mobilcar/obstacle_detector.py` | next: needs recordings with objects |
-| 3 | Two cars at the same time (two laptops, one car each) | planned |
-| 4 | The reaction to an object (e.g. stop and back up) | planned |
-| 5 | Real cars together, video, documentation | planned |
+| 3 | The traffic-control app: live video + city buttons + what the car gets, opened by one command | planned |
+| 4 | The car's reactions: red light, pedestrian, slow zone, emergency stop; an object ahead = stop and back up | planned |
+| 5 | Simulator, then the real car; video and documentation | planned |
 
 ## Stage 1: lane image accuracy (2026-12-28)
 We replayed four recorded runs of 2026-12-27 offline through Steady Drive's detection: 14:33, 16:31, 13:50 and 13:20, pink board, 60-90 s each.
