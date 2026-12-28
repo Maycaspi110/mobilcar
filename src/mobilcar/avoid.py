@@ -55,7 +55,12 @@ class AvoidConfig:
     obj_min_w_cm: float = 7.0   # at least this wide (the earbuds case: ~6)
     obj_depth_cm: float = 7.0   # and this long
     margin_cm: float = 2.0      # free space kept round it
-    max_side_cm: float = 16.0   # never further than this sideways (the road)
+    max_side_cm: float = 18.5   # the car's body never further than this sideways (the road), when no line is seen
+    # 28-12 18:47: going round, the car left the board. Now it stays INSIDE the track: the body never crosses the
+    # solid line (or the board's edge) the camera sees on that side (BoardObstacle.road_left_cm / road_right_cm),
+    # keeping line_gap_cm from it; with no room on either side it waits (it may back up to fix its angle).
+    swing_err: float = 1.25
+    line_gap_cm: float = 2.0     # (the speed and the turning radius are not exact: room for the error)
     # --- driving the plan
     speed: float = 15.0         # forward speed while going round (full lock needs ~15: fix 13's lock floor)
     back_speed: float = 45.0    # % of the reverse range (car_link: 0x80 - (deadzone .. asg_reverse_max))
@@ -116,21 +121,24 @@ def _hits(corners: np.ndarray, box: tuple[float, float, float, float]) -> bool:
 
 
 def _drive(pose, step: Step, c: AvoidConfig, box, ds: float = 1.0):
-    """Drive one step from pose; returns (new pose, touched the box, largest |y|)."""
+    """Drive one step from pose; returns (new pose, touched the box, how far the body went: (most left y, most
+    right y) of its corners, y + = right)."""
     x, y, psi = pose
     r = c.r_right_cm if step.steer > 0 else c.r_left_cm
     k = step.steer / r                                  # curvature, + = to the right
     n = max(1, int(math.ceil(step.cm / ds)))
     d = step.direction * step.cm / n
-    hit, ymax = False, abs(y)
+    cr = _corners(x, y, psi, c)
+    hit, lo, hi = False, float(cr[:, 1].min()), float(cr[:, 1].max())
     for _ in range(n):
         x += d * math.cos(psi + k * d / 2)
         y += d * math.sin(psi + k * d / 2)
         psi += k * d
-        ymax = max(ymax, abs(y))
-        if box is not None and _hits(_corners(x, y, psi, c), box):
+        cr = _corners(x, y, psi, c)
+        lo, hi = min(lo, float(cr[:, 1].min())), max(hi, float(cr[:, 1].max()))
+        if box is not None and _hits(cr, box):
             hit = True
-    return (x, y, psi), hit, ymax
+    return (x, y, psi), hit, (lo, hi)
 
 
 def object_box(dist_cm: float, left_cm: float, right_cm: float, c: AvoidConfig) -> tuple[float, float, float, float]:
@@ -140,17 +148,33 @@ def object_box(dist_cm: float, left_cm: float, right_cm: float, c: AvoidConfig) 
     return (x0 - c.margin_cm, x0 + c.obj_depth_cm + c.margin_cm, mid - half - c.margin_cm, mid + half + c.margin_cm)
 
 
-def plan_bypass(dist_cm: float, left_cm: float, right_cm: float, side: int, c: AvoidConfig) -> Plan | None:
-    """The shortest manoeuvre of the shape above round the object on `side`, or None."""
+def plan_bypass(dist_cm: float, left_cm: float, right_cm: float, side: int, c: AvoidConfig,
+                road: tuple[float, float] | None = None) -> Plan | None:
+    """The shortest manoeuvre of the shape above round the object on `side`, or None. road = (left, right) y of the
+    track's edges (cm, + = right): the body stays between them."""
     box = object_box(dist_cm, left_cm, right_cm, c)
+    lim_l, lim_r = -c.max_side_cm, c.max_side_cm
+    if road is not None:
+        gap_l = c.line_gap_cm if side < 0 else 0.5          # the wide gap on the side it swings out to
+        gap_r = c.line_gap_cm if side > 0 else 0.5
+        lim_l, lim_r = max(lim_l, road[0] + gap_l), min(lim_r, road[1] - gap_r)
+
+    def grow(v: float) -> float:
+        # the real car turns tighter than planned (r_*_cm are larger than measured): it swings out further, by
+        # ~1/r; the swing beyond the body's own width is taken SWING_ERR larger for the track's edges
+        w = c.half_w_cm
+        return v if abs(v) <= w else math.copysign(w + (abs(v) - w) * c.swing_err, v)
+
+    def inside(*spans) -> bool:
+        return all(grow(lo) >= lim_l and grow(hi) <= lim_r for lo, hi in spans)
     r_out = c.r_right_cm if side > 0 else c.r_left_cm
     r_in = c.r_left_cm if side > 0 else c.r_right_cm
     best, best_cost = None, float("inf")
     for b in np.arange(0.0, 25.1, 2.5):                     # back straight
-        for cc in np.arange(0.0, 12.1, 3.0):                 # back with the wheels away from the side
-            p0, hit, _ = _drive((0.0, 0.0, 0.0), Step(0.0, -1, b, ""), c, box)
-            p0, hit2, _ = _drive(p0, Step(-side, -1, cc, ""), c, box)
-            if hit or hit2:
+        for cc in np.arange(0.0, 18.1, 3.0):                 # back with the wheels away from the side: the angle
+            p0, hit, s0 = _drive((0.0, 0.0, 0.0), Step(0.0, -1, b, ""), c, box)
+            p0, hit2, s1 = _drive(p0, Step(-side, -1, cc, ""), c, box)
+            if hit or hit2 or not inside(s1):
                 continue
             for a in np.arange(2.0, 26.1, 1.0):              # out at full lock
                 steps = [Step(0.0, -1, float(b), "back"), Step(-float(side), -1, float(cc), "back, turning")]
@@ -159,28 +183,28 @@ def plan_bypass(dist_cm: float, left_cm: float, right_cm: float, side: int, c: A
                 # straighten: the heading back to 0 (the road's), on the other lock
                 straighten = Step(-float(side), 1, abs(p1[2]) * r_in, "straighten")
                 p2, h2, y2 = _drive(p1, straighten, c, box)
-                if h1 or h2 or max(y1, y2) > c.max_side_cm or abs(p2[1]) < 1.0:
+                if h1 or h2 or not inside(y1, y2) or abs(p2[1]) < 1.0:
                     continue
                 # past it: until the rear clears the box's far side, with room for turning back in
                 past = max(0.0, box[1] + c.rear_cm + 1.0 - p2[0])
                 p3, h3, y3 = _drive(p2, Step(0.0, 1, past, "past it"), c, box)
-                if h3:
+                if h3 or not inside(y3):
                     continue
                 # back in: two arcs that take it back to y = 0 with the heading 0
                 shift = abs(p3[1])
                 ang = math.acos(max(-1.0, 1.0 - shift / (r_in + r_out)))   # each arc: r (1 - cos ang)
                 back_in = Step(-float(side), 1, ang * r_in, "back in")
-                p4, h4, _ = _drive(p3, back_in, c, box)
+                p4, h4, y4 = _drive(p3, back_in, c, box)
                 level = Step(float(side), 1, ang * r_out, "level")
-                p5, h5, _ = _drive(p4, level, c, box)
-                if h4 or h5:
+                p5, h5, y5 = _drive(p4, level, c, box)
+                if h4 or h5 or not inside(y4, y5):
                     continue
                 cost = 2.0 * b + 2.5 * cc + a + straighten.cm + back_in.cm + level.cm + 0.5 * past
                 if cost < best_cost:
                     best_cost = cost
                     best = Plan(side, [s for s in steps + [out, straighten, Step(0.0, 1, past, "past it"),
                                                            back_in, level] if s.cm > 0.05],
-                                float(b + cc), float(max(y1, y2, shift)), float(cost))
+                                float(b + cc), float(max(abs(v) for v in (*y1, *y2, *y3))), float(cost))
                 break                                        # a longer `a` only costs more
     return best
 
@@ -205,7 +229,8 @@ class ObstacleAvoider:
         self.v_meas: float | None = None                           # cm/s at self.v_speed, from the approach
         self.v_speed = 0.0
         self.approach: deque[tuple[float, float, float]] = deque()  # (t, dist cm, speed sent) while driving
-        self.looks: deque[tuple[float, float, float, float]] = deque()  # (t, dist, left, right) while LOOK
+        self.last_road = None                # (t, left, right): the track's edges last seen beside the object
+        self.looks: deque[tuple] = deque()   # (t, dist, left, right, road left, road right) while LOOK
         self.history: deque[tuple[float, float, float]] = deque()   # (t, wheel, speed) sent while driving
         self._planner: threading.Thread | None = None
 
@@ -221,21 +246,42 @@ class ObstacleAvoider:
         return max(6.0, c.v_cm_s * (speed - 5.0) / (c.speed - 5.0))
 
     def _measure_speed(self) -> None:
-        """The approach: distance against time while it drove at one speed -> cm/s (a least-squares slope)."""
+        """The approach: distance against how far it should have gone by the speeds sent (each LATENCY_S late, as
+        the camera shows the past), a least-squares slope -> cm/s per speed % above 5. Works across a slow-down on
+        the way in (28-12: the caution speed came just before the stop, the old one-speed fit then had no frames,
+        and a car faster than assumed swung out further than planned)."""
         pts = list(self.approach)
         if len(pts) < 5:
             return
-        sp = pts[-1][2]
-        changed = max((p[0] for p in pts if abs(p[2] - sp) >= 0.5), default=-1e9)
-        # the camera shows the past: only frames from LATENCY_S after the last speed change show this speed
-        pts = [p for p in pts if p[0] >= changed + self.cfg.latency_s and 6.0 < p[1] < 30.0]
-        if len(pts) < 5 or pts[-1][0] - pts[0][0] < 0.25:
+        lat = self.cfg.latency_s
+        sent = [(p[0], p[2]) for p in pts]
+
+        def speed_at(tt: float) -> float:                      # the speed sent at time tt (the last one before it)
+            v = sent[0][1]
+            for ts, sv in sent:
+                if ts > tt:
+                    break
+                v = sv
+            return v
+
+        use = [p for p in pts if 6.0 < p[1] < 30.0]
+        if len(use) < 5 or use[-1][0] - use[0][0] < 0.25:
             return
-        t = np.array([p[0] for p in pts])
-        d = np.array([p[1] for p in pts])
-        slope = float(np.polyfit(t - t[0], d, 1)[0])
-        if 6.0 <= -slope <= 40.0:
-            self.v_meas, self.v_speed = -slope, sp
+        u, acc, tp = [], 0.0, use[0][0]                       # "speed-seconds" above 5 % since the first frame used
+        for p in use:
+            n = max(1, int((p[0] - tp) / 0.02))
+            for k in range(n):
+                acc += max(0.0, speed_at(tp + (k + 0.5) * (p[0] - tp) / n - lat) - 5.0) * (p[0] - tp) / n
+            tp = p[0]
+            u.append(acc)
+        d = np.array([p[1] for p in use])
+        u = np.array(u)
+        if u[-1] - u[0] < 1.0:
+            return
+        k = -float(np.polyfit(u, d, 1)[0])                    # cm per (speed % above 5) second
+        sp = pts[-1][2]
+        if 6.0 <= k * (sp - 5.0) <= 40.0:
+            self.v_meas, self.v_speed = k * (sp - 5.0), sp
 
     # ---------------------------------------------------------------- every frame
     def update(self, t: float, wheel: float, speed: float, obstacles, front_blocked: bool = False
@@ -244,6 +290,10 @@ class ObstacleAvoider:
         c = self.cfg
         near = next((o for o in obstacles if o.near), None)
         self.seen = self.seen + 1 if near is not None else 0
+        if near is not None and self.state in ("DRIVE", "STOP", "LOOK"):
+            rl, rr = getattr(near, "road_left_cm", -99.0), getattr(near, "road_right_cm", 99.0)
+            if rl > -90 or rr < 90:                 # the track's edges beside it, kept for when it is under the bumper
+                self.last_road = (t, rl, rr)
         self.clear = self.clear + 1 if (not obstacles and not front_blocked) else 0   # nothing in the path
         self.far_seen = self.far_seen + 1 if obstacles else 0
         if self.far_seen >= c.caution_frames:
@@ -286,9 +336,10 @@ class ObstacleAvoider:
         if self.state == "LOOK":
             self.reason = "obstacle ahead: looking"
             if near is not None:
-                self.looks.append((t, near.dist_cm, near.left_cm, near.right_cm))
+                self.looks.append((t, near.dist_cm, near.left_cm, near.right_cm,
+                                   getattr(near, "road_left_cm", -99.0), getattr(near, "road_right_cm", 99.0)))
             elif front_blocked:                                 # right at the bumper: its base is below the picture
-                self.looks.append((t, 5.0, -c.obj_min_w_cm / 2, c.obj_min_w_cm / 2))
+                self.looks.append((t, 5.0, -c.obj_min_w_cm / 2, c.obj_min_w_cm / 2, -99.0, 99.0))
             if dt < c.look_s:
                 return 50.0, 0.0
             if self.clear >= c.clear_frames:
@@ -364,16 +415,21 @@ class ObstacleAvoider:
         dist = float(np.median([q[1] for q in recent]))
         left = float(np.median([q[2] for q in recent]))
         right = float(np.median([q[3] for q in recent]))
+        # the track's edges: the nearest (the most careful) of the recent frames
+        road = (float(max(q[4] for q in recent)), float(min(q[5] for q in recent)))
+        if self.last_road is not None and t - self.last_road[0] <= 4.0:    # seen on the way in / while stopping
+            road = (max(road[0], self.last_road[1]), min(road[1], self.last_road[2]))
         o = next((o for o in obstacles if o.near), None)
         # the side with more room; the left (overtaking) unless the right has clearly more
         room_l, room_r = (o.free_left, o.free_right) if o is not None else (0.5, 0.5)
         mid = (left + right) / 2
         first = 1 if (room_r > room_l + 0.1 or mid < -1.0) else -1
-        return dist, left, right, first
+        return dist, left, right, first, road
 
-    def _make_plan(self, dist: float, left: float, right: float, first: int) -> Plan | None:
+    def _make_plan(self, dist: float, left: float, right: float, first: int,
+                   road: tuple[float, float] | None = None) -> Plan | None:
         c = self.cfg
-        plans = [p for p in (plan_bypass(dist, left, right, side, c) for side in (-1, 1)) if p is not None]
+        plans = [p for p in (plan_bypass(dist, left, right, side, c, road) for side in (-1, 1)) if p is not None]
         if not plans:
             return None
         # the cheaper side; the overtaking side (left) or the one with more room wins when close (10 %)

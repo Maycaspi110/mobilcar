@@ -71,6 +71,20 @@ def test_bypass_in_closed_loop_never_touches_the_object_and_comes_back_to_the_la
         assert r["min_gap"] >= 2.0                                     # it stopped at least 2 cm before it
 
 
+def test_going_round_stays_inside_the_track():
+    # 28-12 18:47 the car went round off the board. The car in its lane (solid line 5.8 cm left, the far solid line
+    # 17.4 cm right, the dashes between): it goes round on the right, its body never over a solid line.
+    for lat, vf, oy in [(0.3, 1.0, 0.0), (0.5, 1.3, -1.0), (0.5, 0.75, 1.0)]:
+        r = sim_bypass.run(obj_y=oy, v_factor=vf, latency=lat, road=(-5.8, 17.4))
+        assert not r["hit"] and r["passed"], (lat, vf, oy, r["final"], r["plan"])
+        assert r["body"][0] >= -5.8 and r["body"][1] <= 17.4, r["body"]
+        assert "right" in r["plan"]
+    # a track too narrow to go round inside it: it waits, it does not leave the track or touch the object
+    r = sim_bypass.run(obj_y=0.0, road=(-5.8, 5.8))
+    assert not r["hit"] and not r["passed"]
+    assert r["body"][0] >= -5.8 and r["body"][1] <= 5.8
+
+
 def test_stop_only_never_moves_towards_the_object():
     r = sim_bypass.run(go_around=False, latency=0.5, v_factor=1.3)
     assert not r["hit"] and not r["passed"] and r["min_gap"] >= 2.0 and r["states"][-1] == "HOLD"

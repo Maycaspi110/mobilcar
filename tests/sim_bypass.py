@@ -17,13 +17,15 @@ NEAR_CM = BoardObstacleDetector().ground_cm(160, BoardObstacleDetector.NEAR_ROW)
 
 
 def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, r_factor=1.0, go_around=True,
-        fps=25.0, seconds=14.0, cfg: AvoidConfig | None = None):
+        fps=25.0, seconds=14.0, cfg: AvoidConfig | None = None, road: tuple[float, float] | None = None):
+    """road = (left, right): the track's solid lines (y, cm), seen by the camera beside the object."""
     c = cfg or AvoidConfig(go_around=go_around)
     av = ObstacleAvoider(c)
     box = (obj_x, obj_x + obj_d, obj_y - obj_w / 2, obj_y + obj_w / 2)      # the real object, no margin
     x = y = psi = 0.0
     poses: deque = deque()
-    out = {"hit": False, "min_gap": 1e9, "states": [], "final": None, "passed": False, "max_y": 0.0, "back": 0.0}
+    out = {"hit": False, "min_gap": 1e9, "states": [], "final": None, "passed": False, "max_y": 0.0, "back": 0.0,
+           "body": (0.0, 0.0)}
     dt = 1.0 / fps
     t = 0.0
     esc = "neutral"
@@ -48,8 +50,9 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
             path = half * 320 / 143.4 * fwd                              # the path strip, in cm at that distance
             if lat1 > -path and lat0 < path and fwd < 29.0:
                 if fwd >= 5.5:
+                    rl, rr = (-99.0, 99.0) if road is None else (road[0] - cy, road[1] - cy)
                     obs.append(BoardObstacle(0, 0, 0, fwd <= NEAR_CM, 0.5, 0.5, round(fwd, 1), round(lat0, 1),
-                                             round(lat1, 1)))
+                                             round(lat1, 1), round(rl, 1), round(rr, 1)))
                 else:
                     front_blocked = True
         # the lane driving: back to y = 0, heading 0 (a simple stand-in for Steady Drive)
@@ -57,6 +60,8 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
         w, v = av.update(t, lane_w, 16.0, obs, front_blocked)
         av.wait_plan()
         out["states"].append(av.state)
+        if av.plan is not None:
+            out["plan_seen"] = av.plan.text()
         # the car: speed % -> cm/s (the true one is v_factor x what the avoider assumes), full lock radius
         sp = (v - 5.0) / (c.speed - 5.0) * c.v_cm_s * v_factor if v > 5.0 else 0.0
         if v < 0:                    # the speed controller: back after forward = a brake; back after neutral = reverse
@@ -74,8 +79,10 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
         psi += k * d
         if sp < 0:
             out["back"] += -d
-        if _hits(_corners(x, y, psi, c), box):
+        cr = _corners(x, y, psi, c)
+        if _hits(cr, box):
             out["hit"] = True
+        out["body"] = (min(out["body"][0], float(cr[:, 1].min())), max(out["body"][1], float(cr[:, 1].max())))
         gap = max(box[0] - (x + c.front_cm), 0.0)
         if abs(y - obj_y) < (obj_w / 2 + c.half_w_cm) and not out["passed"]:
             out["min_gap"] = min(out["min_gap"], gap)     # how close in front of it, while behind it
@@ -84,7 +91,7 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
             out["passed"] = True
         t += dt
     out["final"] = (round(x, 1), round(y, 1), round(math.degrees(psi), 1))
-    out["plan"] = av.plan.text() if av.plan else None
+    out["plan"] = av.plan.text() if av.plan else out.get("plan_seen")
     return out
 
 

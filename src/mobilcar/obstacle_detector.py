@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import cv2
+import math
+
 import numpy as np
 
 from .config import ObstacleConfig
@@ -306,6 +308,8 @@ class BoardObstacle:
     dist_cm: float = 0.0   # from the camera to its near side, on the board (ground_cm)
     left_cm: float = 0.0   # its left and right edges, sideways from the camera's axis (+ = right)
     right_cm: float = 0.0
+    road_left_cm: float = -99.0   # the track's edge left and right of it (a solid line or the board's edge),
+    road_right_cm: float = 99.0   # sideways like left_cm; +-99 = not seen
 
 
 class BoardObstacleDetector:
@@ -328,6 +332,22 @@ class BoardObstacleDetector:
     CAM_H, FOCAL, HORIZON_ROW = 3.2, 143.4, 96.0
     FRONT_ROWS, FRONT_COLS, FRONT_MAX = 22, (0.38, 0.62), 0.5   # front_blocked: the bottom middle not board
     NEAR_ROW = 124             # base at or below this row = near (stop), ~16.5 cm; earbuds case: 35.1 s, crash ~35.75
+    # 28-12 18:47 (headphones case): in a right bend the case stood where the car was going, right of the straight
+    # strip, and was never looked at. The strip now bends with the steering (wheel 0..100, 50 = straight): the
+    # car's arc at full lock is R_RIGHT / R_LEFT cm (car_calibration), the strip covers both the straight way and
+    # the arc (the lane follower may still straighten).
+    R_RIGHT, R_LEFT = 12.5, 14.6
+    # ... and, close up, the round case's base is a curve, not a flat stretch: no flat base, no stop. A second test
+    # looks for a BITE out of the board: where the board's end comes nearer than round it (the end with bites
+    # narrower than BITE_K px taken away, a grey opening), by >= BITE_ROWS rows over >= MIN_W px. Things standing
+    # behind the board's far edge (people's feet on the floor) take no bite: the edge is still seen in front of them.
+    BITE_K, BITE_ROWS = 121, 8
+    BITE_RIM = False
+    # the track's edges beside an object (going round stays inside them): solid painted lines are long (a
+    # component of the line mask >= SOLID_H rows tall or >= SOLID_W px wide; the dashes are short), or the board ends
+    SOLID_H, SOLID_W = 30, 90
+    CAR_EDGE_CM = 2.9          # the car's half width (+ a little): the track's edge is never under the car
+    BITE_BOARD = 0.5           # ... and less than this of the bite is the board (pale, bright: cut off by a line)
 
     def __init__(self, near_row: int | None = None):
         self.ref_ang, self.ref_chroma = -20.0, 50.0     # the board's colour, learned in front of the car
@@ -336,6 +356,7 @@ class BoardObstacleDetector:
         self.free = np.full(self.W, self.H, np.int32)
         self.region = None
         self.front_blocked = False   # something right at the bumper, its base below the picture
+        self.wheel = 50.0            # the steering now (set by the drive loop before detect): the strip bends
 
     def ground_cm(self, x: float, row: float) -> tuple[float, float]:
         """(forward, sideways) cm on the board of a point at (x, row) of the working picture; + sideways = right."""
@@ -369,6 +390,9 @@ class BoardObstacleDetector:
         _, lbl = cv2.connectedComponents(passable.astype(np.uint8), connectivity=4)
         seeds = np.unique(lbl[H - 3:, int(0.2 * W):int(0.8 * W)])
         self._boardlike = broad & (L >= ref_L - 25)        # for the rim test
+        # for the bite test: the board's hue, even washed out by glare far away, and as bright as the board
+        self._pale = (np.abs(ang - self.ref_ang) <= self.BROAD_TOL) & (chroma >= 0.3 * self.ref_chroma) & \
+            (L >= ref_L - 25)
         return np.isin(lbl, seeds[seeds > 0]), line
 
     def _free(self, region: np.ndarray) -> np.ndarray:
@@ -378,11 +402,23 @@ class BoardObstacleDetector:
         f = np.where(b, np.arange(self.H)[:, None], -1).max(axis=0)
         return cv2.medianBlur(np.clip(f, 0, 255).astype(np.uint8).reshape(1, -1), 9).ravel().astype(np.int32)
 
+    def path_centre(self, y: float) -> float:
+        """Where the car's arc (by the steering now) is at row y: x in the working picture."""
+        u = (self.wheel - 50.0) / 50.0
+        if abs(u) < 0.08:
+            return self.W / 2
+        k = u / (self.R_RIGHT if u > 0 else self.R_LEFT)               # 1/cm, + = right
+        fwd, _ = self.ground_cm(self.W / 2, y)
+        r = 1.0 / abs(k)
+        side = r - math.sqrt(r * r - fwd * fwd) if fwd < r else r      # sideways on the arc at that distance
+        return self.W / 2 + math.copysign(side, k) / fwd * self.FOCAL
+
     def in_path(self, x0: int, x1: int, y: int) -> bool:
-        """The strip the car drives through: about a third of the picture at the bottom, narrower far away."""
+        """The strip the car drives through: about a third of the picture at the bottom, narrower far away; in a
+        turn it covers the straight way and the arc the steering is on."""
         half = self.W * (0.06 + 0.12 * max(0.0, y - self.HORIZON) / (self.H - self.HORIZON))
-        c = self.W / 2
-        return x1 > c - half and x0 < c + half
+        c, a = self.W / 2, self.path_centre(y)
+        return x1 > min(c, a) - half and x0 < max(c, a) + half
 
     def _bases(self, free: np.ndarray):
         """Flat stretches of the road's end, nearer than Y_MIN: (x0, x1) with x1 exclusive."""
@@ -408,7 +444,9 @@ class BoardObstacleDetector:
         W, H = self.W, self.H
         fh, fw = frame_bgr.shape[:2]
         small = cv2.GaussianBlur(cv2.resize(frame_bgr, (W, H), interpolation=cv2.INTER_AREA), (3, 3), 0)
-        region, _ = self._board(small)
+        region, line = self._board(small)
+        self._line = line
+        self._solid = None                                   # made when an object needs it
         free = self._free(region)
         self.free, self.region = free, region
         fc = region[H - self.FRONT_ROWS:, int(self.FRONT_COLS[0] * W):int(self.FRONT_COLS[1] * W)]
@@ -424,7 +462,10 @@ class BoardObstacleDetector:
             s_left = self._step(free, x0 - g - w, x0 - g, y)
             s_right = self._step(free, x1 + g, x1 + g + w, y)
             both = s_left >= self.STEP_BOTH and s_right >= self.STEP_BOTH
-            one = max(s_left, s_right) >= self.STEP_ONE and abs((x0 + x1) / 2 / W - 0.5) <= self.ONE_CENTRE
+            lo, hi = sorted((W / 2, self.path_centre(y)))
+            mid = (x0 + x1) / 2
+            centre = max(0.0, lo - mid, mid - hi)                       # from the strip's middle (0 = on it)
+            one = max(s_left, s_right) >= self.STEP_ONE and centre / W <= self.ONE_CENTRE
             if not (both or one):
                 continue
             rim = self._boardlike[max(0, y - self.RIM_H):max(1, y - 1), x0:x1]
@@ -439,5 +480,78 @@ class BoardObstacleDetector:
             out.append(BoardObstacle(int(x0 * sx), int(x1 * sx), int(y * sy), y >= self.NEAR_ROW,
                                      round(min(1.0, fl), 3), round(min(1.0, fr), 3),
                                      round(dist, 1), round(lft, 1), round(rgt, 1)))
+        for x0, x1, y in self._bites(free):
+            if any(o.x0 < x1 * fw / W and o.x1 > x0 * fw / W for o in out):
+                continue                                               # already found as a flat base
+            sx, sy = fw / W, fh / H
+            span = H - self.HORIZON
+            fl = float(np.mean(H - free[:x0])) / span if x0 > 0 else 0.0
+            fr = float(np.mean(H - free[x1:])) / span if x1 < W else 0.0
+            dist, lft = self.ground_cm(x0, y)
+            _, rgt = self.ground_cm(x1, y)
+            out.append(BoardObstacle(int(x0 * sx), int(x1 * sx), int(y * sy), y >= self.NEAR_ROW,
+                                     round(min(1.0, fl), 3), round(min(1.0, fr), 3),
+                                     round(dist, 1), round(lft, 1), round(rgt, 1)))
+        for o in out:
+            rl, rr = self.road_edges(int(o.x0 / (fw / W)), int(o.x1 / (fw / W)), int(o.y_base / (fh / H)))
+            # an edge inside the object or under the car itself is the object's own dark base, not the track's
+            o.road_left_cm = rl if rl < min(o.left_cm, -self.CAR_EDGE_CM) else -99.0
+            o.road_right_cm = rr if rr > max(o.right_cm, self.CAR_EDGE_CM) else 99.0
         out.sort(key=lambda o: -o.y_base)
         return out
+
+    def _solid_mask(self) -> np.ndarray:
+        if self._solid is None:
+            m = cv2.dilate(self._line.astype(np.uint8), np.ones((3, 3), np.uint8))
+            n, lbl, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+            keep = (st[:, cv2.CC_STAT_HEIGHT] >= self.SOLID_H) | (st[:, cv2.CC_STAT_WIDTH] >= self.SOLID_W)
+            keep[0] = False
+            self._solid = keep[lbl]
+            self._solid_lbl = np.where(self._solid, lbl, 0)
+        return self._solid
+
+    def road_edges(self, x0: int, x1: int, y: int) -> tuple[float, float]:
+        """Sideways cm (+ = right) of the track's edge left and right of an object standing at row y: the first
+        solid line beside it, or where the board ends, in the rows from its base to 8 rows nearer; the nearest
+        counts."""
+        solid, region, W = self._solid_mask(), self.region, self.W
+        own = np.unique(self._solid_lbl[max(0, y - 6):min(self.H, y + 4), max(0, x0 - 4):min(W, x1 + 4)])
+        if own.size > 1 or (own.size == 1 and own[0] != 0):
+            solid = solid & ~np.isin(self._solid_lbl, own[own > 0])     # its own shadow / dark base: not a line
+        left, right = -99.0, 99.0
+        for yy in range(min(self.H - 1, y), min(self.H, y + 9), 2):
+            on = np.where(region[yy])[0]
+            if on.size:                                               # the board's own end in that row
+                if on[0] > 0:
+                    left = max(left, self.ground_cm(on[0], yy)[1])
+                if on[-1] < W - 1:
+                    right = min(right, self.ground_cm(on[-1], yy)[1])
+            ls = np.where(solid[yy, :max(0, x0 - 2)])[0]
+            if ls.size:                                               # the first solid line left of it
+                left = max(left, self.ground_cm(ls[-1], yy)[1])
+            rs = np.where(solid[yy, min(W, x1 + 2):])[0]
+            if rs.size:
+                right = min(right, self.ground_cm(min(W, x1 + 2) + rs[0], yy)[1])
+        return round(left, 1), round(right, 1)
+
+    def _bites(self, free: np.ndarray):
+        """(x0, x1, y) of bites out of the board's end, in the car's path, not touching the picture's sides."""
+        f = free.astype(np.uint8).reshape(1, -1)
+        k = np.ones((1, self.BITE_K), np.uint8)
+        base = cv2.dilate(cv2.erode(f, k, borderType=cv2.BORDER_REPLICATE), k, borderType=cv2.BORDER_REPLICATE)
+        bite = (f.astype(np.int32) - base.astype(np.int32)).ravel() >= self.BITE_ROWS
+        run = np.diff(np.r_[0, bite.astype(np.int8), 0])
+        for x0, x1 in zip(np.where(run == 1)[0], np.where(run == -1)[0]):
+            if x1 - x0 < self.MIN_W or x0 == 0 or x1 == self.W:
+                continue
+            y = int(np.percentile(free[x0:x1], 75))
+            if y < self.Y_MIN or not self.in_path(x0, x1, y):
+                continue
+            rim = self._boardlike[max(0, y - self.RIM_H):max(1, y - 1), x0:x1]
+            if self.BITE_RIM and rim.size and rim.mean() >= self.RIM_MAX:
+                continue                                               # a line at the board's far edge
+            cols = [self._pale[int(base[0, x]):int(free[x]) + 1, x] for x in range(x0, x1)]
+            inside = np.concatenate(cols) if cols else np.zeros(0, bool)
+            if inside.size and inside.mean() >= self.BITE_BOARD:
+                continue                    # the bite is board colour: board cut off by a thick line, not a thing
+            yield int(x0), int(x1), y

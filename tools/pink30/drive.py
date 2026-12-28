@@ -187,6 +187,8 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
 
         # 2e) Objects on the road (--obstacles): stop, back up (the last commands backwards), go around
         if self.avoider is not None:
+            if self.avoider.state == "DRIVE":
+                self.obstacle_detector.wheel = float(res.command.wheel)   # the strip bends where it steers
             self.obstacle_list = self.obstacle_detector.detect(orig_frame)
             self._obs_size = orig_frame.shape[:2]
             w0, v0 = float(res.command.wheel), float(res.command.speed)
@@ -628,6 +630,7 @@ def main() -> None:
         from tools.city_view import CityView
         city_view = CityView(city)                     # the map from above, drawn in the app's own thread
         city_app.show_map(city_view)
+        city_app.on_finish = pipeline.request_stop      # the app's "Finish drive" button ends the run (and saves)
         print(f"City traffic control: http://localhost:{args.city_port}")
 
     board_cm = (float(args.board_cm[0]), float(args.board_cm[1])) if args.board_cm else None
@@ -699,6 +702,7 @@ def main() -> None:
             str(args.out),
             drive=args.drive,
             record=True,
+            show=not args.city,          # with the city app the camera is in the app: no second window
         )
     finally:
         asg_engine.make_pipeline = orig_factory

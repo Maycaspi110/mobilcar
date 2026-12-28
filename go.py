@@ -3,7 +3,7 @@ r"""ONE command for the real car. It joins the car's Wi-Fi by itself, shows the 
     .venv\Scripts\python go.py          live camera in the browser + manual driving (arrows / W A S D, S = reverse)
     .venv\Scripts\python go.py race     autonomous run (Steady Drive, config/steady_drive.json); its live camera
                                         window opens on top, and at the end the computer tells you how the run went
-    .venv\Scripts\python go.py city     final project: the autonomous run (fix 13, slow: speed 16) + the city's
+    .venv\Scripts\python go.py city     final project: the autonomous run (fix 13, slow: speed 14.5) + the city's
                                         traffic-control app in the browser: ONE screen with the car's camera
                                         (the light, the pedestrian and a red box round objects drawn in it), the
                                         city from above, and the buttons (traffic light, pedestrian, slow zone)
@@ -431,7 +431,7 @@ def main() -> None:
     if a.city:                     # final project: the race (fix 13, top speed 20.5) + the simulated city's app
         a.what = "race"
         a.fix = a.fix or 13
-        a.speed = 16.0 if a.speed is None else a.speed   # slow: it needs to see, not to be fast
+        a.speed = 14.5 if a.speed is None else a.speed   # slow: it needs to see, not to be fast (28-12: 16 too fast)
     QUIET = a.quiet
     if a.what == "city-try":       # the city's app on a recorded run, no car and no Wi-Fi change
         city_try()
@@ -482,12 +482,15 @@ def main() -> None:
                 open_folder(rec)
         elif a.what == "race":
             if not popup.ask(("שימי את הרכב על הלוח הוורוד." if a.board == "pink" else
-                              "שימי את הרכב על הלוח (הוא לומד את הצבע שלו בהתחלה).") + "\n\n"
-                             "לעצירה: Q בחלון המצלמה."):
+                              "שימי את הרכב על הלוח (הוא לומד את הצבע שלו בהתחלה).") + "\n\n" +
+                             ("לסיום: הכפתור Finish drive באפליקציה." if a.city else "לעצירה: Q בחלון המצלמה.")):
                 speak("הריצה בוטלה.")
                 return
-            speak("נוסעת! חלון המצלמה נפתח עוד רגע.\n"
-                  "V = קווים / צילום נקי.   עצירה: Q, או הכפתור האדום כאן.")
+            if a.city:   # the camera is inside the app: no second window
+                speak("נוסעת! המצלמה והמפה באפליקציה בדפדפן.\nלסיום: הכפתור Finish drive באפליקציה.")
+            else:
+                speak("נוסעת! חלון המצלמה נפתח עוד רגע.\n"
+                      "V = קווים / צילום נקי.   עצירה: Q, או הכפתור האדום כאן.")
             race = list(GOLDEN if (a.golden or a.fix or a.simple) else MAIN)
             if a.speed is not None:                        # the top speed
                 race[race.index("--max-speed") + 1] = f"{a.speed:g}"

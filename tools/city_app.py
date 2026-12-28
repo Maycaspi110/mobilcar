@@ -134,6 +134,7 @@ PAGE = """<!DOCTYPE html>
    <div class="row" style="margin-top:8px">
     <button class="danger" id="b_em" onclick="cmd('emergency')">Emergency stop<kbd>Space</kbd></button>
     <button id="b_reset" onclick="cmd('reset')">Reset<kbd>X</kbd></button>
+    <button class="danger" id="b_fin" style="grid-column:1/-1;display:none" onclick="finish()">Finish drive (stop and save)</button>
    </div>
    <div class="hint" id="obsHint">Obstacle: simulator only. The real car finds real objects with its camera (a red box).</div>
   </div></section>
@@ -149,6 +150,8 @@ PAGE = """<!DOCTYPE html>
 </main>
 <script>
 const $ = id => document.getElementById(id);
+async function finish(){ if(!confirm('Finish the drive? The car stops and the run is saved.')) return;
+  try{ await fetch('/finish',{method:'POST'}); }catch(e){} $('b_fin').textContent='Saving the run...'; }
 async function cmd(c){ try{ await fetch('/city/'+c,{method:'POST'}); }catch(e){} poll(); }
 async function place(e){ const r=e.target.getBoundingClientRect();
   try{ await fetch('/place?x='+((e.clientX-r.left)/r.width)+'&y='+((e.clientY-r.top)/r.height),{method:'POST'}); }catch(err){} }
@@ -167,6 +170,7 @@ async function poll(){
   $('conn').innerHTML = '<span class="dot"></span>connected';
   $('source').textContent = s.source;
   $('videoCard').style.display = s.has_video ? '' : 'none';
+  $('b_fin').style.display = s.can_finish ? '' : 'none';
   $('mapCard').style.display = s.has_map ? '' : 'none';
   $('obsHint').style.display = s.source === 'simulator' ? 'none' : 'block';
   for(const c of ['red','yellow','green']){ $('l_'+c).classList.toggle('lit', s.light===c); $('b_'+c).classList.toggle('on', s.light===c && !s.timer); }
@@ -207,6 +211,7 @@ class CityApp:
         self._seq = 0
         self._map_jpeg: bytes | None = None
         self._map_seq = 0
+        self.on_finish = None                # set by the live drive: ends the run (no camera window to press q in)
         self.view = None                     # tools.city_view.CityView: the map from above (real car / replay)
         self.app = self._make_app()
         self._server = None
@@ -262,7 +267,17 @@ class CityApp:
             s = self.city.status()
             s["has_video"] = self._jpeg is not None
             s["has_map"] = self._map_jpeg is not None
+            s["can_finish"] = self.on_finish is not None
             return s
+
+        @app.post("/finish")
+        def finish():
+            """End the live run (the drive program stops the car and saves the videos)."""
+            if self.on_finish is None:
+                return {"ok": False}
+            self.city.log("Finish drive pressed: stopping and saving")
+            self.on_finish()
+            return {"ok": True}
 
         @app.get("/map")
         def map_stream():

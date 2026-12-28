@@ -142,6 +142,11 @@ def _on_mouse(event, x, y, flags, param) -> None:
         _STOP_CLICK["on"] = True      # live window: v switches between the overlay (lines, HUD) and the clean camera
 
 
+def request_stop() -> None:
+    """Stop the live run as the window's double click does (the city app's "Finish drive" button, no window)."""
+    _STOP_CLICK["on"] = True
+
+
 def _show(window: str, img: np.ndarray) -> bool:
     """Show a frame; returns False if the user pressed q / ESC.
     The first frame brings the window to the front (it used to open behind the editor / terminal)."""
@@ -547,6 +552,9 @@ def run_live(url: str, cfg: Config, out_base: str = "outputs", drive: bool = Fal
                 t_arrive, reader_ms = arrived if arrived else (t_take, 0.0)
                 timing.log(idx, t_arrive, t_take, t_step, t_cmd if link else t_step,
                            time.perf_counter(), reader_ms, len(pending) - 1)
+            if not show and _STOP_CLICK["on"]:      # no window: the app's button stops the run
+                _STOP_CLICK["on"] = False
+                keep_going = False
             if not keep_going:
                 break
     except KeyboardInterrupt:
