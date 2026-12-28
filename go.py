@@ -5,6 +5,11 @@ r"""ONE command for the real car. It joins the car's Wi-Fi by itself, shows the 
                                         window opens on top, and at the end the computer tells you how the run went
     .venv\Scripts\python go.py city     final project: the autonomous run (fix 13, slow: speed 16) + the city's
                                         traffic-control app in the browser (traffic light, pedestrian, slow zone)
+                                        + any object on the road: it slows down, stops before it and waits
+    .venv\Scripts\python go.py obstacles   final project, first goal: the autonomous run (fix 13, speed 16) that
+                                        sees an object in front of it, slows down, stops before it and waits
+                                        until it is taken away (no city app)
+    .venv\Scripts\python go.py obstacles-try  the object detection on May's recording of objects (no car)
     .venv\Scripts\python go.py city-try the same app on a recorded run (no car, no Wi-Fi change)
     .venv\Scripts\python go.py city-sim the same app with the city simulator: the drawn track from above,
                                         you press red / pedestrian / obstacle and see what the car does
@@ -306,6 +311,24 @@ def city_try() -> None:
          "--config", "config/universal_pink_steady12.json", "--floor-guard", "--max-speed", "16", "--city", "--realtime"])
 
 
+OBJ_RUN = "web_manual_20261228_144409"   # May's manual recording of objects on the pink board (2026-12-28)
+
+
+def obstacles_try() -> None:
+    """go.py obstacles-try: the object detection + the app on a recording of objects (no car needed).
+    In a recording the camera cannot really back up, so after a try or two it says "road blocked"."""
+    runs = [ROOT / "outputs" / OBJ_RUN] + sorted((ROOT / "outputs").glob("web_manual_*"), key=lambda q: q.stat().st_mtime)[::-1]
+    run_dir = next((r for r in runs if (r / "original.mp4").exists()), None)
+    if run_dir is None:
+        speak("אין הקלטה של חפצים בתיקייה outputs.")
+        return
+    speak(f"האפליקציה נפתחת בדפדפן עוד רגע ({CITY_URL}).\nהקלטה: {run_dir.name}. לסיום: הכפתור האדום כאן.")
+    open_city_app()
+    run(["tools/pink30/drive.py", "--video", str(run_dir), "--out", str(ROOT / "outputs" / "obstacles_try"), "--no-map",
+         "--config", "config/universal_pink_steady12.json", "--floor-guard", "--max-speed", "16", "--city",
+         "--obstacles", "--realtime"])
+
+
 def city_sim() -> None:
     """go.py city-sim: the traffic-control app with the city simulator (tools/city_sim.py), no car needed."""
     speak(f"הסימולטור של העיר נפתח בדפדפן עוד רגע ({CITY_URL}).\nלחצי על הכפתורים ותראי מה האוטו עושה. לסיום: הכפתור האדום כאן.")
@@ -357,7 +380,8 @@ def stop_everything() -> None:
 def main() -> None:
     global QUIET
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", nargs="?", default="web", choices=("web", "race", "city", "city-try", "city-sim", "test", "stop"))
+    ap.add_argument("what", nargs="?", default="web", choices=("web", "race", "city", "obstacles", "city-try", "city-sim", "obstacles-try",
+                                                               "test", "stop"))
     ap.add_argument("board", nargs="?", default="pink", choices=("pink", "any", "white"),
                     help="race: pink = The Golden Demo; any (or white) = a light board of ANY colour with dark "
                          "lines (tools/pink30/any_board.py), the rest is The Golden Demo")
@@ -395,6 +419,11 @@ def main() -> None:
                          "is joined again")
     a = ap.parse_args()
     a.city = a.what == "city"
+    a.obstacles = a.city or a.what == "obstacles"
+    if a.what == "obstacles":      # final project, first goal: see an object in front and stop before it
+        a.what = "race"
+        a.fix = a.fix or 13
+        a.speed = 16.0 if a.speed is None else a.speed   # medium: it has to stop in time, not to be fast
     if a.city:                     # final project: the race (fix 13, top speed 20.5) + the simulated city's app
         a.what = "race"
         a.fix = a.fix or 13
@@ -405,6 +434,9 @@ def main() -> None:
         return
     if a.what == "city-sim":       # the city's app with the simulator, no car and no Wi-Fi change
         city_sim()
+        return
+    if a.what == "obstacles-try":  # object detection on a recording of objects, no car and no Wi-Fi change
+        obstacles_try()
         return
     if a.what == "stop":
         stop_everything()
@@ -470,10 +502,14 @@ def main() -> None:
             if a.board in ("any", "white"):
                 race += ["--board", "any"]
                 race[race.index("--label") + 1] += " - ANY BOARD"
+            if a.obstacles:
+                race += ["--obstacles"]               # objects on the road: slow down, stop before it, wait
             if a.city:
                 race += ["--city"]
                 race[race.index("--label") + 1] = "CITY - " + race[race.index("--label") + 1]
                 open_city_app()
+            elif a.obstacles:
+                race[race.index("--label") + 1] = "OBSTACLES - " + race[race.index("--label") + 1]
             run(race, high=True)
             after = newest_run()
             if after is not None and after != before:

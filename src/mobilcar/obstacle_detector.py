@@ -268,3 +268,157 @@ class ObstacleDetector:
                 confirmed.append(tr.obs)
         confirmed.sort(key=lambda o: -o.bird_y)  # nearest (largest bird_y) first
         return confirmed
+
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Final project (branch The-finel-project, 2026-12-28): ANY object standing on the pink board in front of the car.
+# Classic OpenCV only, about 6 ms a frame.
+#
+# How: the board is a smooth surface and every object has an outline. "Paint" is poured from the strip in front of
+# the car; it spreads over the board (and over the thin dark painted lines) but stops at colour edges. In every
+# column the first rows the paint did not reach, seen from the car, are where the road ends ("free"). An object is
+# a short FLAT stretch of that line (its base on the board) with a STEP next to it: the road goes on clearly
+# further on both sides, or (an object next to a lane line) a big step on one side, in the middle of the picture.
+# Three things that look the same are not objects:
+#   - a painted line: thin and dark, with board round it (a dark seam on an object is not a line, and far away
+#     a line is thinner than 7 px: the earbuds case is tan and a little darker than the board, and it was taken
+#     for a line, so the paint ran over it: the crash of run 20261228_154204, May's video 15:44);
+#   - the board's far edge (the floor beyond): right above its "base" is still bright board colour, the rim the
+#     paint did not reach; above an object's base is the object (or its dark shadow);
+#   - a jag in that edge: not flat, or no real step.
+# Measured (3 near frames in a row = a stop) on runs without objects in the lane: 20261228_154521 (130 s) 5 stops,
+# 4 of them with a leg in front of the car at the start (was 95); 20261227_143347 / 143624 / 170653 / 171324:
+# 0 / 0 / 6 / 1 (was 43 / 39 / 81 / 112). Run 20261228_154204 (the earbuds case): seen from 34.96 s, near from
+# 35.12 s (stop at 35.2), the crash was at ~35.75 s (before: first near at 35.40, only its shadow). Objects recording
+# web_manual_20261228_144409: the red bottle, the white box, the cup and the earbuds case are all stopped for.
+# ---------------------------------------------------------------------------------------------------------------
+@dataclass
+class BoardObstacle:
+    """One object on the road, in pixels of the frame given to BoardObstacleDetector.detect()."""
+
+    x0: int
+    x1: int
+    y_base: int            # where it stands on the board (larger = nearer)
+    near: bool             # close enough to stop for
+    free_left: float       # how far the road goes on, left of it (0..1, 1 = to the horizon)
+    free_right: float      # ... and right of it
+
+
+class BoardObstacleDetector:
+    W, H = 320, 180            # working size
+    HORIZON = 88               # the flat board is never seen above this row (clean run: >= 93)
+    EDGE = 45                  # colour-edge strength (Sobel on Lab) that stops the paint
+    BROAD_TOL, BROAD_CHROMA = 32.0, 0.6     # the board's colour: hue within this, saturation >= this x the board's
+    THIN_NEAR, THIN_FAR, THIN_SPLIT = 15, 7, 130   # a painted line is thinner than this (px); far = above THIN_SPLIT
+    LINE_NEED, LINE_NEAR = 0.35, 5          # ... and has >= LINE_NEED board within LINE_NEAR px round it
+    RUN = 4                    # rows: the road ends at the first run of >= RUN unpainted rows
+    Y_MIN = 112                # objects further away than this row are not looked at
+    FLAT_STEP, FLAT_RANGE = 3, 4            # a base: neighbours within FLAT_STEP rows, all within FLAT_RANGE
+    MIN_W, MAX_W = 12, 120     # base width (px of 320)
+    SIDE_GAP, SIDE_W = 2, 10   # the step is measured SIDE_GAP..SIDE_GAP+SIDE_W px beside the base
+    STEP_BOTH, STEP_ONE, ONE_CENTRE = 10, 20, 0.16  # both sides >= STEP_BOTH, or one >= STEP_ONE near the middle
+    RIM_H, RIM_MAX = 8, 0.3    # >= RIM_MAX of the RIM_H rows above the base look like the board = its far edge
+    NEAR_ROW = 126             # base at or below this row = near (stop); earbuds case: 35.12 s, crash ~35.75
+
+    def __init__(self, near_row: int | None = None):
+        self.ref_ang, self.ref_chroma = -20.0, 50.0     # the board's colour, learned in front of the car
+        if near_row is not None:
+            self.NEAR_ROW = int(near_row)
+        self.free = np.full(self.W, self.H, np.int32)
+        self.region = None
+
+    def _board(self, small: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        W, H = self.W, self.H
+        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+        L, a, b = lab[..., 0], lab[..., 1] - 128.0, lab[..., 2] - 128.0
+        chroma = np.hypot(a, b)
+        ang = np.degrees(np.arctan2(b, a))
+        sl = (slice(int(0.85 * H), H), slice(int(0.2 * W), int(0.8 * W)))
+        cand = (chroma[sl] >= 18) & (ang[sl] >= -60) & (ang[sl] <= 5)
+        if cand.mean() > 0.3:
+            self.ref_ang = 0.8 * self.ref_ang + 0.2 * float(np.median(ang[sl][cand]))
+            self.ref_chroma = 0.8 * self.ref_chroma + 0.2 * float(np.median(chroma[sl][cand]))
+        broad = (np.abs(ang - self.ref_ang) <= self.BROAD_TOL) & (chroma >= self.BROAD_CHROMA * self.ref_chroma)
+        edge = sum(np.abs(cv2.Sobel(lab[..., k], cv2.CV_32F, 1, 0, ksize=3)) +
+                   np.abs(cv2.Sobel(lab[..., k], cv2.CV_32F, 0, 1, ksize=3)) for k in range(3))
+        ref_L = float(np.median(L[sl][broad[sl]])) if broad[sl].any() else 150.0
+        darker = ((~broad & (L < ref_L - 30)) | (L < 0.55 * ref_L)).astype(np.uint8)
+        thick = cv2.morphologyEx(darker, cv2.MORPH_OPEN, np.ones((self.THIN_NEAR,) * 2, np.uint8)).astype(bool)
+        far = cv2.morphologyEx(darker, cv2.MORPH_OPEN, np.ones((self.THIN_FAR,) * 2, np.uint8)).astype(bool)
+        thick[: self.THIN_SPLIT] |= far[: self.THIN_SPLIT]
+        k = 2 * self.LINE_NEAR + 1
+        around = cv2.boxFilter(broad.astype(np.float32), -1, (k, k))
+        line = darker.astype(bool) & ~thick & (around >= self.LINE_NEED)      # painted lines: thin, on the board
+        passable = (broad & (edge < self.EDGE)) | cv2.dilate(line.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+        passable[: self.HORIZON] = False
+        _, lbl = cv2.connectedComponents(passable.astype(np.uint8), connectivity=4)
+        seeds = np.unique(lbl[H - 3:, int(0.2 * W):int(0.8 * W)])
+        self._boardlike = broad & (L >= ref_L - 25)        # for the rim test
+        return np.isin(lbl, seeds[seeds > 0]), line
+
+    def _free(self, region: np.ndarray) -> np.ndarray:
+        block = ~region
+        b = cv2.erode(block.astype(np.uint8), np.ones((self.RUN, 1), np.uint8), anchor=(0, self.RUN - 1),
+                      borderType=cv2.BORDER_CONSTANT, borderValue=1).astype(bool)
+        f = np.where(b, np.arange(self.H)[:, None], -1).max(axis=0)
+        return cv2.medianBlur(np.clip(f, 0, 255).astype(np.uint8).reshape(1, -1), 9).ravel().astype(np.int32)
+
+    def in_path(self, x0: int, x1: int, y: int) -> bool:
+        """The strip the car drives through: about a third of the picture at the bottom, narrower far away."""
+        half = self.W * (0.06 + 0.12 * max(0.0, y - self.HORIZON) / (self.H - self.HORIZON))
+        c = self.W / 2
+        return x1 > c - half and x0 < c + half
+
+    def _bases(self, free: np.ndarray):
+        """Flat stretches of the road's end, nearer than Y_MIN: (x0, x1) with x1 exclusive."""
+        x, W = 0, self.W
+        while x < W:
+            if free[x] < self.Y_MIN:
+                x += 1
+                continue
+            x0, lo, hi = x, int(free[x]), int(free[x])
+            while x + 1 < W and free[x + 1] >= self.Y_MIN and abs(int(free[x + 1]) - int(free[x])) <= self.FLAT_STEP \
+                    and max(hi, int(free[x + 1])) - min(lo, int(free[x + 1])) <= self.FLAT_RANGE:
+                x += 1
+                lo, hi = min(lo, int(free[x])), max(hi, int(free[x]))
+            x += 1
+            yield x0, x
+
+    def _step(self, free: np.ndarray, a: int, b: int, y: int) -> float:
+        side = free[max(0, a):max(0, min(self.W, b))]
+        return y - float(np.median(side)) if len(side) >= 4 else -99.0
+
+    def detect(self, frame_bgr: np.ndarray) -> list[BoardObstacle]:
+        """Objects in the car's path, nearest first, in the frame's own pixels."""
+        W, H = self.W, self.H
+        fh, fw = frame_bgr.shape[:2]
+        small = cv2.GaussianBlur(cv2.resize(frame_bgr, (W, H), interpolation=cv2.INTER_AREA), (3, 3), 0)
+        region, _ = self._board(small)
+        free = self._free(region)
+        self.free, self.region = free, region
+        out: list[BoardObstacle] = []
+        g, w = self.SIDE_GAP, self.SIDE_W
+        for x0, x1 in self._bases(free):
+            if not self.MIN_W <= x1 - x0 <= self.MAX_W:
+                continue
+            y = int(np.median(free[x0:x1]))
+            if not self.in_path(x0, x1, y):
+                continue
+            s_left = self._step(free, x0 - g - w, x0 - g, y)
+            s_right = self._step(free, x1 + g, x1 + g + w, y)
+            both = s_left >= self.STEP_BOTH and s_right >= self.STEP_BOTH
+            one = max(s_left, s_right) >= self.STEP_ONE and abs((x0 + x1) / 2 / W - 0.5) <= self.ONE_CENTRE
+            if not (both or one):
+                continue
+            rim = self._boardlike[max(0, y - self.RIM_H):max(1, y - 1), x0:x1]
+            if rim.size and rim.mean() >= self.RIM_MAX:
+                continue                                               # the board's far edge, not an object
+            span = H - self.HORIZON
+            fl = float(np.mean(H - free[:x0])) / span if x0 > 0 else 0.0
+            fr = float(np.mean(H - free[x1:])) / span if x1 < W else 0.0
+            sx, sy = fw / W, fh / H
+            out.append(BoardObstacle(int(x0 * sx), int(x1 * sx), int(y * sy), y >= self.NEAR_ROW,
+                                     round(min(1.0, fl), 3), round(min(1.0, fr), 3)))
+        out.sort(key=lambda o: -o.y_base)
+        return out

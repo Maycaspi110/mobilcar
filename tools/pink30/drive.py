@@ -74,8 +74,19 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         floor_guard: bool = False,
         city=None,
         city_app=None,
+        obstacles: bool = False,
+        go_around: bool = False,
     ):
         self._base_pipe = base_pipe
+        # final project (--obstacles): any object on the road in front of the car -> stop, back up, go around
+        self.obstacle_detector = self.avoider = None
+        self.obstacle_list: list = []
+        self._obs_size = (1, 1)
+        if obstacles:
+            from mobilcar.avoid import AvoidConfig, ObstacleAvoider
+            from mobilcar.obstacle_detector import BoardObstacleDetector
+            self.obstacle_detector = BoardObstacleDetector()
+            self.avoider = ObstacleAvoider(AvoidConfig(go_around=go_around))
         # final project (--city): the simulated city's rules (mobilcar.city.CityState) and its traffic-control app
         self.city = city
         self.city_app = city_app
@@ -171,10 +182,23 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                     res.detection.source += "/floor"
                     self.floor_flips += 1
 
+        # 2e) Objects on the road (--obstacles): stop, back up (the last commands backwards), go around
+        if self.avoider is not None:
+            self.obstacle_list = self.obstacle_detector.detect(orig_frame)
+            self._obs_size = orig_frame.shape[:2]
+            w0, v0 = float(res.command.wheel), float(res.command.speed)
+            w, v = self.avoider.update(t, w0, v0, self.obstacle_list)
+            if (w, v) != (w0, v0):
+                res.command.wheel, res.command.speed = float(w), float(v)
+                self._base_pipe._set_history(t, wheel=float(w), speed=float(v))
+                res.detection.source += "/obstacle"
+
         # 2d) The simulated city (--city): red light, pedestrian, slow zone, emergency stop; only ever slows down
+        #     (after 2e: a red light or the emergency stop also stops backing up / going around)
         if self.city is not None:
             w0, v0 = float(res.command.wheel), float(res.command.speed)
-            _, v, self.city_reason = self.city.apply(w0, v0, res.command.state)
+            note = self.avoider.reason if self.avoider is not None else ""
+            _, v, self.city_reason = self.city.apply(w0, v0, res.command.state, note)
             if v != v0:
                 res.command.speed = float(v)
                 self._base_pipe._set_history(t, speed=float(v))     # the delay model replays what is sent
@@ -217,10 +241,28 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
     def render_result(self, res) -> None:
         self._base_pipe.render_result(res)
         res.overlay = self._draw_demo30(res.overlay, res)
+        if self.avoider is not None:
+            res.overlay = self._draw_obstacles(res.overlay)
         if self.city is not None:
             res.overlay = self._draw_city(res.overlay)
         if self.city_app is not None:
             self.city_app.publish(res.overlay)
+
+    def _draw_obstacles(self, image: np.ndarray) -> np.ndarray:
+        """A box round every object in the path (red = near: the car stops for it) and what the car does."""
+        out = image.copy()
+        sy, sx = out.shape[0] / self._obs_size[0], out.shape[1] / self._obs_size[1]
+        for o in self.obstacle_list:
+            col = (0, 0, 255) if o.near else (0, 200, 255)
+            y1 = int(o.y_base * sy)
+            h = max(20, int((o.x1 - o.x0) * sx * 0.8))
+            cv2.rectangle(out, (int(o.x0 * sx), max(0, y1 - h)), (int(o.x1 * sx), y1), col, 3)
+            cv2.putText(out, "OBSTACLE" if o.near else "object", (int(o.x0 * sx), max(15, y1 - h - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2, cv2.LINE_AA)
+        if self.avoider.reason:
+            cv2.putText(out, self.avoider.reason.upper(), (10, out.shape[0] - 75), cv2.FONT_HERSHEY_SIMPLEX, 0.75,
+                        (0, 0, 255), 2, cv2.LINE_AA)
+        return out
 
     def _draw_city(self, image: np.ndarray) -> np.ndarray:
         """The city's traffic light (top right) and, when the city slows or stops the car, why."""
@@ -352,6 +394,8 @@ def run_offline(
     city=None,
     city_app=None,
     realtime: bool = False,
+    obstacles: bool = False,
+    go_around: bool = False,
 ) -> Path:
     """Replay an existing recorded run synchronously through Demo 30.
     realtime: play it at the recording's own pace (for watching the city app without the car)."""
@@ -372,6 +416,8 @@ def run_offline(
         floor_guard=floor_guard,
         city=city,
         city_app=city_app,
+        obstacles=obstacles,
+        go_around=go_around,
     )
     if city_app is not None:
         render_overlay = True                                   # the app shows the overlay
@@ -444,6 +490,12 @@ def main() -> None:
                          "traffic-control app on http://localhost:<--city-port>")
     ap.add_argument("--city-port", type=int, default=8010)
     ap.add_argument("--realtime", action="store_true", help="offline --video: play at the recording's own pace")
+    ap.add_argument("--obstacles", action="store_true",
+                    help="final project: any object on the road in front of the car -> slow when it is seen, stop "
+                         "before it (a short brake) and wait until it is taken away (mobilcar/avoid.py); turns "
+                         "reverse on (asg_reverse_max 30) for the brake")
+    ap.add_argument("--go-around", action="store_true",
+                    help="with --obstacles: after stopping, back up (the last commands backwards) and go round it")
     args = ap.parse_args()
 
     city = city_app = None
@@ -474,6 +526,8 @@ def main() -> None:
             city=city,
             city_app=city_app,
             realtime=args.realtime,
+            obstacles=args.obstacles,
+            go_around=args.go_around,
         )
         print(f"Demo 30 offline results saved to {out}")
         return
@@ -481,6 +535,8 @@ def main() -> None:
     _install_demo9(args.config)
     cfg = load_config(args.config)
     cfg.timing.overlay = False  # Keep top status bar clean for Demo 30 HUD
+    if args.obstacles and not cfg.car.asg_reverse_max:
+        cfg.car.asg_reverse_max = 30                      # backing up: the same reverse as manual driving
     inner = asg_engine.make_pipeline(cfg)
     d30 = Demo30Pipeline(
         inner,
@@ -495,6 +551,8 @@ def main() -> None:
         floor_guard=args.floor_guard,
         city=city,
         city_app=city_app,
+        obstacles=args.obstacles,
+        go_around=args.go_around,
     )
 
     orig_factory = asg_engine.make_pipeline

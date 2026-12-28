@@ -29,9 +29,9 @@ All of it uses classic image processing with OpenCV and NumPy, which are already
 | # | Stage | Status |
 |---|---|---|
 | 1 | Lane image accuracy, measured on recorded runs | done (2026-12-28), see below |
-| 2 | Object detection on recorded video: extend `src/mobilcar/obstacle_detector.py` | next: needs recordings with objects |
+| 2 | Object detection on recorded video: extend `src/mobilcar/obstacle_detector.py` | second version (2026-12-28), see below |
 | 3 | The traffic-control app: live video + city buttons + what the car gets, opened by one command | first version done (2026-12-28), see below |
-| 4 | The car's reactions: red light, pedestrian, slow zone, emergency stop; an object ahead = stop and back up | planned |
+| 4 | The car's reactions: red light, pedestrian, slow zone, emergency stop; an object ahead = slow down, stop before it, wait | second version (2026-12-28); to check on the real car |
 | 5 | Simulator, then the real car; video and documentation | planned |
 
 ## Stage 1: lane image accuracy (2026-12-28)
@@ -116,25 +116,53 @@ Still to be drawn on it: a white stop line (left), yellow speed bumps (right) an
 These are real markings that the camera can find: white stripes across the lane, and strong yellow.
 Next: stop for a red light **at the stop line**, and slow down at the bumps and the crosswalk by themselves.
 
-## Stage 2: object detection (next)
-What exists: `src/mobilcar/obstacle_detector.py` finds orange/red cones (`cone_mask`) and objects darker than the road (`generic_mask`).
-It finds where an object touches the ground, projects it to a top view, and confirms it over 2 frames in a row.
-It is used only by the older pipeline (`src/mobilcar/pipeline.py`, the simulator), not by `tools/pink30/drive.py`, and it is off by default.
-Reverse exists only in manual driving (key S, at most 30 steps below 0x80).
+## Stage 2 + 4: any object on the road: see it, slow down, stop before it (2026-12-28, second version)
+**With the car** (first goal: see the object in front and stop before it):
+```
+python go.py obstacles
+```
+the autonomous run (fix 13, medium speed 16) + object detection. `python go.py city` has it switched on too.
+**Without the car**, on May's recording of objects: `python go.py obstacles-try`.
 
-Plan:
-- an obstacle = a region **inside the lane** that is neither the board's colour nor a painted line, taken from the **original** picture (not the enhancer's);
-- ignore shadows, the lines, and everything outside the lane; confirm over several frames in a row;
-- distance from the point where the object touches the floor;
-- a red box on the overlay.
+**Why the second version.** In run `outputs/run_20261228_154204` (May's video 15:44) the car hit the earbuds case.
+That run had no object detection switched on, and the first version would not have stopped in time either: it took
+the tan case for a painted line (dark and small far away) and found only its shadow, 0.3 s before the crash. And on
+clean laps it would have stopped every 1-2 seconds for the board's far edge and for dashes (39-112 times a run).
 
-### Recordings needed (manual driving, `python go.py`, press **Rec** on the page)
-Drive slowly towards each object standing in the lane and stop just before it:
-- dark (a phone, a wallet);
-- light (a white cup or box);
-- coloured (a blue bottle, a green toy);
-- large (a bag, a standing book);
-- the board's colour (something pink or red): the hardest case;
-- one recording with **no** object, to check that nothing is found when nothing is there.
+**What counts as an obstacle: anything** standing on the road in front of the car, of any colour. Classic OpenCV only
+(`BoardObstacleDetector` in `src/mobilcar/obstacle_detector.py`), about 4 ms a frame.
+- "Paint" is poured over the board from the strip in front of the car; it stops at colour edges and at anything that is
+  not the board's colour, but runs over the painted lines. In every column the first rows it did not reach are where
+  the road ends.
+- A painted line is thin, dark and has board round it; far away it is thinner than 7 px. A small dark object far away
+  (the earbuds case) is therefore not a line any more.
+- An obstacle is a short **flat** stretch of the road's end (its base on the board) with a **step** next to it: the
+  road goes on clearly further on both sides, or a big step on one side in the middle of the picture (an object next
+  to a lane line).
+- Not an obstacle: the board's far edge (right above its "base" is still bright board colour), jags in that edge.
+- Only in the strip the car drives through; near = it stands at row 126 of 180 or lower; 3 frames in a row.
 
-Each recording is saved in `outputs/web_*` (`original.mp4` = the car's camera).
+**Measured** (a stop = 3 near frames in a row):
+
+| run | result |
+|---|---|
+| `run_20261228_154204`, the crash on the earbuds case | seen from 34.96 s (video time), stop at 35.2 s; the crash was at ~35.75 s |
+| `web_manual_20261228_144409`, objects | the red bottle, the white box, the cup, the earbuds case: all stopped for |
+| `run_20261228_154521`, laps without objects (130 s) | 5 stops, 4 of them at the start with a leg in front of the car (version 1: 95) |
+| `run_20261227_143347` / `143624` / `170653` / `171324`, laps | 0 / 0 / 6 / 1 stops (version 1: 43 / 39 / 81 / 112) |
+| `drive.py --video outputs/run_20261228_154204 --obstacles` (the whole program) | brake at video frame 880 (35.2 s), then speed 0 until the end |
+
+**What the car does** (`src/mobilcar/avoid.py`, `ObstacleAvoider`):
+1. an object in the path further away: speed at most 13 (the slowest it still drives), until 1 s after it is gone;
+2. near: **stop**: a short brake (0.15 s of reverse, only if it was moving), then speed 0;
+3. it **waits** until the object is taken away, then the lane driving goes on.
+With `drive.py --go-around` (not used by `go.py`): after stopping it backs up (the last commands replayed backwards)
+and goes round it on the freer side, as in the first version.
+Reverse (for the brake): `CarConfig.asg_reverse_max` (`drive.py --obstacles` sets 30, the same as manual driving's).
+Still to check on the real car: how far before the object it really stops (the goal: at least 2 cm).
+Tests: `tests/test_avoid.py`.
+
+### Recordings used (manual driving, `python go.py`, press **Rec** on the page)
+- `outputs/web_manual_20261228_144409`: a red bottle, a white box, a cottage-cheese cup, an earbuds case;
+- `outputs/web_manual_20261228_143911`: the clean board.
+

@@ -87,9 +87,10 @@ class CityState:
         return GREEN if k < c.cycle_green_s else YELLOW if k < c.cycle_green_s + c.cycle_yellow_s else RED
 
     # ------------------------------------------------------------------ every frame
-    def apply(self, wheel: float, speed: float, state: str = "") -> tuple[float, float, str]:
-        """(wheel, speed, reason) after the city's rules. speed is only ever lowered, never raised;
-        reason is "" when the city changed nothing."""
+    def apply(self, wheel: float, speed: float, state: str = "", note: str = "") -> tuple[float, float, str]:
+        """(wheel, speed, reason) after the city's rules. speed is only ever lowered, never raised (a red light
+        also stops backing up); reason is "" when the city changed nothing. note: shown on the page instead
+        when the city changed nothing (e.g. "obstacle ahead: stopping")."""
         now = self.clock()
         c = self.cfg
         with self._lock:
@@ -107,7 +108,7 @@ class CityState:
                     speed, reason = c.yellow_speed, "yellow light"
                 if self.slow_zone and speed > c.slow_zone_speed:
                     speed, reason = c.slow_zone_speed, "slow zone"
-        self.report(wheel, speed, state, reason)
+        self.report(wheel, speed, state, reason or note)
         return wheel, speed, reason
 
     def report(self, wheel: float, speed: float, state: str, reason: str) -> None:

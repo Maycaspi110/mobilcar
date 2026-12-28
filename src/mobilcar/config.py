@@ -443,6 +443,9 @@ class CarConfig:
     asg_steer_ext_knee: float = 0.9
     asg_throttle_deadzone: int = 14
     asg_throttle_max: int = 38
+    # final project (drive.py --obstacles): > 0 = a negative Speed drives backwards, 0x80 - (deadzone .. this),
+    # the same as manual driving's reverse (simulator/app/web/server.py REVERSE_MAX 30). 0 = never below 0x80.
+    asg_reverse_max: int = 0
 
 
 @dataclass

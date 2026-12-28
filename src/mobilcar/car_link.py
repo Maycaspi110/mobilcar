@@ -60,6 +60,11 @@ def asg4_bytes(cfg: CarConfig, wheel: float, speed: float) -> tuple[int, int]:
         mag = k * mx + (a - k) / (1.0 - k) * (sat - k * mx)
     trim = cfg.asg_steer_trim * ((1.0 - a) if cfg.asg_steer_trim_fade else 1.0)
     ch1 = max(0, min(255, round(0x80 + trim + math.copysign(mag, d))))
+    rmax = getattr(cfg, "asg_reverse_max", 0)
+    if rmax and math.isfinite(speed) and speed < 0.0:        # reverse (final project: backing up from an object)
+        r = min(100.0, -float(speed))
+        v = cfg.asg_throttle_deadzone + r / 100.0 * (rmax - cfg.asg_throttle_deadzone)
+        return ch1, max(0x80 - rmax, min(0x80, round(0x80 - v)))
     s = 0.0 if not math.isfinite(speed) else min(100.0, max(0.0, float(speed)))
     if s <= 0.0:
         ch2 = 0x80
