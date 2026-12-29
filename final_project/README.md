@@ -234,3 +234,16 @@ twice (a window and the app).
 - **No summary window at the end** of an obstacles / city run (the Wi-Fi windows stay).
 - **The map car:** it moves only as far as the car drove, with a distance scale learned from the camera's turns
   (on 20:48: 1.3), and comes to the best guess slowly when the map is sure, so it does not race ahead.
+
+## 28-12 night: after the run 21:26, and a more living city
+
+- **It stopped well but did not go round (107.9 s, a minute of "ROAD BLOCKED").** Most frames had a way round, but
+  the road's edge was taken from the strictest frame (one false edge 3.4 cm beside the car was enough), and from
+  BLOCKED it never tried again. Now the edge is the middle of the frames, and BLOCKED looks and plans again after
+  2 s (up to max_tries). Replayed on the 21:26 video: it goes round on the right ~3 s after stopping.
+- **Driver's view** (tools/city_hud.py, drawn in the app's camera only): a steering wheel that turns with the
+  wheel sent, a speed gauge, the gear (D / R / P) and the turn arrows.
+- **New city events** (buttons in the app): *Oncoming car* (C), coming in the other lane in the camera and on the
+  map; while it passes the car keeps a little right (at most +6 % wheel, only while driving normally, never while
+  going round). *Crowd + bike* (W), 3-5 people and a cyclist on the zebra; *Cyclist* (B); *Live city* (L), the city
+  starts these by itself every 6-12 s. The car waits until everyone has crossed.

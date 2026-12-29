@@ -330,25 +330,49 @@ class CityView:
                 self._ped_t0 = now
             k = min(1.0, (now - self._ped_t0) / max(self.city.cfg.pedestrian_s, 0.1)) if walking else 0.0
             if fixed:
-                a, _, na = self.crossing()
+                a, ta_, na = self.crossing()
             else:
-                a, _, na = self._ahead(12.0)
+                a, ta_, na = self._ahead(12.0)
                 for j in range(-3, 4):                                # the zebra under him, 12 cm ahead
                     q, _, nq = self._ahead(12.0 + 1.2 * j)
                     cv2.line(img, tuple((q - nq * (LANE - 3)).astype(int)), tuple((q + nq * (LANE - 3)).astype(int)),
                              (250, 250, 250), 5)
-            q = a + na * (LANE + 20) * (1 - 2 * k)                    # from one side of the road to the other
-            x, y = int(q[0]), int(q[1])
-            col = (40, 40, 40) if walking else (90, 90, 90)
-            cv2.circle(img, (x, y - 22), 8, col, -1, cv2.LINE_AA)
-            cv2.line(img, (x, y - 14), (x, y + 4), col, 4)
-            sw = (6 if int(now * 4) % 2 else -6) if walking else 3
-            cv2.line(img, (x, y + 4), (x + sw, y + 18), col, 3)
-            cv2.line(img, (x, y + 4), (x - sw, y + 18), col, 3)
+            t_c = st.get("cross_t")
+            for j, who in enumerate(st.get("crossers") or [{"kind": "person", "off": 0.0, "delay": 0.0,
+                                                            "speed": 1.0, "way": 1}]):
+                kj = k if t_c is None and walking else (0.0 if t_c is None else min(1.0, max(
+                    0.0, (t_c - who["delay"]) * who["speed"] / max(self.city.cfg.pedestrian_s, 0.1))))
+                q = a + na * (LANE + 20) * (1 - 2 * kj) * who["way"] + ta_ * who["off"]   # across the road
+                x, y = int(q[0]), int(q[1])
+                col = (40, 40, 40) if walking else (90, 90, 90)
+                if who["kind"] == "bike":                             # a cyclist: two wheels and the rider
+                    for dx in (-10, 10):
+                        cv2.circle(img, (x + dx, y + 12), 7, col, 2, cv2.LINE_AA)
+                    cv2.line(img, (x - 10, y + 12), (x + 10, y + 12), (30, 30, 210), 3)
+                    cv2.circle(img, (x, y - 14), 7, col, -1, cv2.LINE_AA)
+                    cv2.line(img, (x, y - 8), (x, y + 10), (40, 150, 230), 4)
+                    continue
+                cv2.circle(img, (x, y - 22), 8, col, -1, cv2.LINE_AA)
+                cv2.line(img, (x, y - 14), (x, y + 4), col, 4)
+                sw = (6 if int(now * 4 + j) % 2 else -6) if walking else 3
+                cv2.line(img, (x, y + 4), (x + sw, y + 18), col, 3)
+                cv2.line(img, (x, y + 4), (x - sw, y + 18), col, 3)
             if not walking:
-                cv2.putText(img, "waiting", (x - 30, y + 36), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
+                cv2.putText(img, "waiting", (int(a[0]) - 30, int(a[1]) + 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                            (90, 90, 90), 1, cv2.LINE_AA)
         else:
             self._ped_t0 = None
+
+        # a car coming the other way, in the other lane (the city's "oncoming" event)
+        kc = st.get("oncoming")
+        if kc is not None:
+            po, to, no = self._ahead(125.0 * (1.0 - kc) - 8.0)
+            po = po - no * LANE / 2
+            oc = np.array([po + to * 22 + no * 13, po + to * 22 - no * 13, po - to * 22 - no * 13,
+                           po - to * 22 + no * 13], np.int32)
+            cv2.fillPoly(img, [oc], (170, 60, 40), cv2.LINE_AA)
+            for sgn in (7, -7):                                      # its headlights, towards the car
+                cv2.circle(img, tuple((po - to * 18 + no * sgn).astype(int)), 3, (200, 245, 255), -1)
 
         # the car (faded when the estimate is not sure)
         body = np.array([p + t * 22 + n * 13, p + t * 22 - n * 13, p - t * 22 - n * 13, p - t * 22 + n * 13], np.int32)

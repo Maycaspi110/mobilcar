@@ -116,3 +116,21 @@ def test_detector_finds_a_box_on_a_pink_board_and_not_the_lines():
     cv2.rectangle(img, (260, 150), (380, 300), (40, 200, 240), -1)   # a yellow box standing on the road
     obs = det.detect(img)
     assert obs and obs[0].near and 240 <= obs[0].x0 <= 280 and obs[0].y_base >= 280
+
+
+def test_blocked_looks_again_and_goes_round_when_a_way_is_found():
+    # 28-12 21:26: the first look found no way round (a false edge beside the car) and it waited a minute
+    def obj(rl):
+        return [BoardObstacle(280, 360, 350, True, 0.3, 0.3, 7.0, -2.5, 2.8, rl, 99.0)]
+    av = ObstacleAvoider(AvoidConfig(go_around=True, retry_s=2.0))
+    _, t = _run(av, 0.0, 1.0, [])
+    for _ in range(80):
+        av.update(t, 50, 15, obj(-3.4)); av.wait_plan(); t += 0.04
+        if av.state == "BLOCKED":
+            break
+    assert av.state == "BLOCKED"
+    for _ in range(150):
+        av.update(t, 50, 0, obj(-99.0)); av.wait_plan(); t += 0.04
+        if av.state == "BYPASS":
+            break
+    assert av.state == "BYPASS"

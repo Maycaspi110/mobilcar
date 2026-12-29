@@ -214,7 +214,10 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             w0, v0 = float(res.command.wheel), float(res.command.speed)
             note = self.avoider.reason if self.avoider is not None else ""
             self.city_place = self.city_view.places() if self.city_view is not None else None
-            _, v, self.city_reason = self.city.apply(w0, v0, res.command.state, note, self.city_place)
+            w, v, self.city_reason = self.city.apply(w0, v0, res.command.state, note, self.city_place)
+            if w != w0 and (self.avoider is None or self.avoider.state == "DRIVE"):
+                res.command.wheel = float(w)                          # an oncoming car: keep a little right
+                self._base_pipe._set_history(t, wheel=float(w))
             if self.avoider is not None and self.avoider.state == "BYPASS" and v != v0:
                 if v == 0.0:
                     self.avoider.pause(frame_dt)                      # stopped half way round: the plan waits
@@ -410,8 +413,10 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         h, w = out.shape[:2]
         st = self.city.status()
         light = st["light"]
+        self._oncoming(out, st)
         if self.city_place is not None and self.city_view is not None:
             self._draw_city_placed(out, st, light)
+            self._dashboard(out, st)
             self._messages(out)
             return out
         # the pedestrian: a zebra on the road ahead and a person walking across it, left to right
@@ -425,7 +430,9 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                                  (xb - 0.03 * w, y1)], np.int32)
                 cv2.fillPoly(layer, [poly], (240, 240, 240), cv2.LINE_AA)
             cv2.addWeighted(layer, 0.75, out, 0.25, 0, dst=out)
-            self._person(out, int((0.14 + 0.62 * k) * w), int(0.665 * h), int(0.26 * h))
+            for j, (who, k) in sorted(enumerate(self._crossers(st)), key=lambda z: z[1][0]["off"]):
+                x = 0.5 + 0.36 * who["way"] * (2 * k - 1)
+                self._crosser(out, who, j, int(x * w), int((0.665 - 0.002 * who["off"]) * h), int(0.26 * h), True)
         # a red light: the stop line across the road
         if light == "red":
             layer = out.copy()
@@ -434,8 +441,49 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             cv2.addWeighted(layer, 0.85, out, 0.15, 0, dst=out)
         # the traffic light by the right side of the road
         self._signal(out, int(0.93 * w), int(0.46 * h), int(0.052 * w), int(0.22 * h), int(0.80 * h), light)
+        self._dashboard(out, st)
         self._messages(out)
         return out
+
+    # ---------------------------------------------------------------- the living city (tools/city_hud.py)
+    def _crossers(self, st: dict):
+        """(who, how far across 0..1) for everyone at the zebra (one pedestrian, a crowd, a cyclist)."""
+        t = st.get("cross_t")
+        ped_s = max(self.city.cfg.pedestrian_s, 0.1)
+        for who in st.get("crossers") or [{"kind": "person", "off": 0.0, "delay": 0.0, "speed": 1.0, "way": 1}]:
+            k = 0.0 if t is None else min(1.0, max(0.0, (t - who["delay"]) * who["speed"] / ped_s))
+            yield who, k
+
+    @staticmethod
+    def _crosser(out, who: dict, j: int, x: int, y: int, tall: int, walking: bool) -> None:
+        from tools import city_hud
+        if who["kind"] == "bike":
+            city_hud.cyclist(out, x, y, tall, who["way"], phase=1.7 * j)
+        else:
+            city_hud.person(out, x, y, tall, walking, phase=1.7 * j, jacket=city_hud.JACKETS[j % 6])
+
+    def _oncoming(self, out: np.ndarray, st: dict) -> None:
+        """A car coming the other way in the other lane: from ~1.2 m ahead to past the car (on its left)."""
+        k = st.get("oncoming")
+        if k is None:
+            return
+        from tools import city_hud
+        from tools.city_view import CityView
+        h, w = out.shape[:2]
+        d = BoardObstacleDetector
+        fwd = 125.0 * (1.0 - k) - 8.0
+        if fwd < 7.0:
+            return
+        lat = -2.0 * CityView.LANE_CM - 2.5                       # the middle of the other lane, beside the car
+        px_cm = d.FOCAL / fwd * w / d.W
+        x = (d.W / 2 + lat * d.FOCAL / fwd) * w / d.W
+        y = (d.HORIZON_ROW + d.CAM_H * d.FOCAL / fwd) * h / d.H
+        city_hud.car_front(out, int(x), int(min(h + 40, y)), px_cm)
+
+    def _dashboard(self, out: np.ndarray, st: dict) -> None:
+        from tools import city_hud
+        car = st.get("car") or {}
+        city_hud.hud(out, float(car.get("wheel", 50.0)), float(car.get("speed", 0.0)))
 
     def _draw_city_placed(self, out: np.ndarray, st: dict, light: str) -> None:
         h, w = out.shape[:2]
@@ -455,15 +503,18 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                 drawn = True
         if drawn:
             cv2.addWeighted(layer, 0.75, out, 0.25, 0, dst=out)
-        # the pedestrian: waiting beside the road at the zebra, then walking across it
+        # the people: waiting beside the road at the zebra, then walking (riding) across it; the far ones first
         walking = st["pedestrian_s"] > 0
         if walking or st.get("pedestrian_waiting"):
-            k = 1.0 - st["pedestrian_s"] / max(self.city.cfg.pedestrian_s, 0.1) if walking else 0.0
-            q = c + na * (LANE + 20) * (1 - 2 * k)
-            p = self._to_picture(q, h, w)
-            top = self._to_picture(q, h, w, up_cm=8.0)                # a person ~8 cm tall (the car's scale)
-            if p is not None and top is not None and 7.0 <= p[2] < 120:   # nearer: under the camera, not drawn
-                self._person(out, p[0], min(h - 4, p[1]), min(int(0.45 * h), max(8, p[1] - top[1])), walking)
+            todo = []
+            for j, (who, k) in enumerate(self._crossers(st)):
+                q = c + na * (LANE + 20) * (1 - 2 * k) * who["way"] + ta * who["off"]
+                p = self._to_picture(q, h, w)
+                top = self._to_picture(q, h, w, up_cm=8.0)            # a person ~8 cm tall (the car's scale)
+                if p is not None and top is not None and 7.0 <= p[2] < 120:   # nearer: under the camera
+                    todo.append((p[2], j, who, p[0], min(h - 4, p[1]), min(int(0.45 * h), max(8, p[1] - top[1]))))
+            for _, j, who, x, y, tall in sorted(todo, key=lambda z: -z[0]):
+                self._crosser(out, who, j, x, y, tall, walking)
         # the stop line, white across the road (always there, as on the map)
         a, b = view.stop_line()
         pa, pb = self._to_picture(a, h, w), self._to_picture(b, h, w)

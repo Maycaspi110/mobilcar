@@ -132,6 +132,12 @@ PAGE = """<!DOCTYPE html>
     <button id="b_obs" onclick="cmd('obstacle')">Obstacle<kbd>O</kbd></button>
    </div>
    <div class="row" style="margin-top:8px">
+    <button id="b_onc" onclick="cmd('oncoming')">Oncoming car<kbd>C</kbd></button>
+    <button id="b_crowd" onclick="cmd('crowd')">Crowd + bike<kbd>W</kbd></button>
+    <button id="b_bike" onclick="cmd('bike')">Cyclist<kbd>B</kbd></button>
+   </div>
+   <div class="row" style="margin-top:8px"><button id="b_live" style="grid-column:1/-1" onclick="cmd('live')">Live city (things happen by themselves)<kbd>L</kbd></button></div>
+   <div class="row" style="margin-top:8px">
     <button class="danger" id="b_em" onclick="cmd('emergency')">Emergency stop<kbd>Space</kbd></button>
     <button id="b_reset" onclick="cmd('reset')">Reset<kbd>X</kbd></button>
     <button class="danger" id="b_fin" style="grid-column:1/-1;display:none" onclick="finish()">Finish drive (stop and save)</button>
@@ -158,7 +164,7 @@ async function place(e){ const r=e.target.getBoundingClientRect();
 async function flip(){ try{ await fetch('/flip',{method:'POST'}); }catch(e){} }
 document.addEventListener('keydown', e => {
   if(e.target.tagName==='INPUT') return;
-  const k = {r:'red',y:'yellow',g:'green',a:'timer',p:'pedestrian',s:'slow',o:'obstacle',x:'reset',' ':'emergency'}[e.key.toLowerCase()];
+  const k = {r:'red',y:'yellow',g:'green',a:'timer',p:'pedestrian',s:'slow',o:'obstacle',x:'reset',' ':'emergency',c:'oncoming',w:'crowd',b:'bike',l:'live'}[e.key.toLowerCase()];
   if(k){ e.preventDefault(); cmd(k); } });
 function cap(s){ return s ? s.charAt(0).toUpperCase()+s.slice(1) : s; }
 const LIGHT = {red:['Red','The car stops'],yellow:['Yellow','The car slows down'],green:['Green','The car drives']};
@@ -184,6 +190,8 @@ async function poll(){
   $('b_timer').classList.toggle('on', s.timer); $('b_slow').classList.toggle('on', s.slow_zone);
   $('b_em').classList.toggle('on', s.emergency); $('b_obs').classList.toggle('on', s.obstacle);
   $('b_ped').classList.toggle('on', s.pedestrian_s>0);
+  $('b_onc').classList.toggle('on', s.oncoming!==null && s.oncoming!==undefined);
+  $('b_live').classList.toggle('on', !!s.live);
   $('b_ped').firstChild.textContent = s.pedestrian_s>0 ? 'Crossing '+s.pedestrian_s.toFixed(1)+'s' : 'Pedestrian';
   const c = s.car, w = c.wheel;
   const dir = w<45 ? 'L' : (w>55 ? 'R' : '');

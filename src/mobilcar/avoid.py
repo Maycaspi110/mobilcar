@@ -44,6 +44,7 @@ class AvoidConfig:
     look_s: float = 1.2         # LOOK: standing still, the object measured from the frames of its last 0.5 s
     clear_frames: int = 6       # frames in a row with nothing near in front = the road is clear
     max_tries: int = 3
+    retry_s: float = 2.0        # BLOCKED (no way round found): look and plan again after this long (28-12 21:26)
     # --- the car (car_calibration/results/main, simulator/app/sim/config/car_real_board.yaml)
     r_right_cm: float = 14.0    # turning radius at full lock (rear axle), a little more than measured (12.5 / 14.6):
     r_left_cm: float = 16.0     # the real car turns tighter, so it goes further sideways than planned (safe)
@@ -380,6 +381,12 @@ class ObstacleAvoider:
             self.reason = "obstacle ahead: stopped, waiting" if self.state == "HOLD" else "road blocked: waiting"
             if self.clear >= c.clear_frames:
                 return self._drive_on(t, wheel, speed)
+            if self.state == "BLOCKED" and c.go_around and dt >= c.retry_s and self.tries < c.max_tries:
+                self.tries += 1                                 # no way round yet: look again, plan again
+                self.looks.clear()
+                self.last_road = None                           # what it saw on the way in: measure again
+                self._enter("LOOK", t)
+                self.reason = "road blocked: looking again"
             return 50.0, 0.0
 
         if self.state == "BYPASS":
@@ -426,8 +433,10 @@ class ObstacleAvoider:
         dist = float(np.median([q[1] for q in recent]))
         left = float(np.median([q[2] for q in recent]))
         right = float(np.median([q[3] for q in recent]))
-        # the track's edges: the nearest (the most careful) of the recent frames
-        road = (float(max(q[4] for q in recent)), float(min(q[5] for q in recent)))
+        # the track's edges: the middle of the recent frames (28-12 21:26: one frame with a false edge 3.4 cm
+        # beside the car, the nearest of all, took every way round away and it waited a minute; the planner keeps
+        # its own room for the error, line_gap_cm / swing_err)
+        road = (float(np.median([q[4] for q in recent])), float(np.median([q[5] for q in recent])))
         if self.last_road is not None and t - self.last_road[0] <= 4.0:    # seen on the way in / while stopping
             road = (max(road[0], self.last_road[1]), min(road[1], self.last_road[2]))
         o = next((o for o in obstacles if o.near), None)

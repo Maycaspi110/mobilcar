@@ -7,6 +7,8 @@ Thread-safe: the app's web server changes the state while the drive loop reads i
 
 from __future__ import annotations
 
+import math
+import random
 import threading
 import time
 from collections import deque
@@ -29,6 +31,12 @@ class CityConfig:
     stop_at_cm: float = 22.0          # stop when the line / the crossing is this close (the camera is ~0.4 s late)
     ped_start_cm: float = 45.0        # the pedestrian starts crossing when the car is this close
     ped_wait_s: float = 60.0          # ... and gives up waiting after this long
+    # a more living city (28-12, May): cars coming the other way, a crowd and a cyclist on the zebra, and a "live"
+    # mode that starts such things by itself. Drawn in the app (camera and map); only the car's reaction is real.
+    oncoming_s: float = 4.0           # an oncoming car: from far ahead to past the car
+    oncoming_nudge: float = 6.0       # ... the car keeps a little right (wheel %, + = right) while it passes
+    bike_speed: float = 2.2           # a cyclist crosses this many times faster than a pedestrian
+    live_every_s: tuple = (6.0, 12.0) # live city: the next event after this many seconds (random)
 
 
 class CityState:
@@ -41,6 +49,12 @@ class CityState:
         self._timer_t0 = 0.0
         self.pedestrian_until = 0.0     # clock time until which a pedestrian is on the crossing
         self.pedestrian_waiting = 0.0   # clock time until which a pedestrian waits at the crossing for the car
+        self.crossers = [self._one("person")]   # who crosses: kind, along the road (px), delay, speed, way
+        self.cross_t0 = 0.0             # clock time the crossing started
+        self.oncoming_until = 0.0       # clock time until which an oncoming car passes
+        self.live = False               # the city starts events by itself
+        self._live_next = 0.0
+        self._rng = random.Random(7)
         self.slow_zone = False
         self.emergency = False
         self.obstacle = False           # the simulator's "place an obstacle" button (the real car uses its camera)
@@ -51,6 +65,42 @@ class CityState:
         self.places = False             # the drive knows where on the map the car is (fixed places)
         self.place = None
         self._last_reason = ""
+
+    @staticmethod
+    def _one(kind: str, off: float = 0.0, delay: float = 0.0, speed: float = 1.0, way: int = 1) -> dict:
+        return {"kind": kind, "off": off, "delay": delay, "speed": speed, "way": way}
+
+    def _cross_s(self) -> float:
+        """How long the whole group takes to cross."""
+        return max(q["delay"] + self.cfg.pedestrian_s / q["speed"] for q in self.crossers)
+
+    def _crossing(self, who: list, label: str, now: float) -> str:
+        """Someone (a group) at the zebra: they wait for the car when its place is known, else cross now."""
+        self.crossers = who
+        if self.places:
+            self.pedestrian_waiting = now + self.cfg.ped_wait_s
+            return f"{label} waiting at the zebra crossing"
+        self.pedestrian_until, self.cross_t0 = now + self._cross_s(), now
+        return f"{label} crossing ({self._cross_s():.1f} s)"
+
+    def _crowd(self) -> list:
+        r = self._rng
+        who = [self._one("person", r.uniform(-14, 14), r.uniform(0, 1.6), r.uniform(0.8, 1.15), r.choice((1, -1)))
+               for _ in range(r.randint(3, 5))]
+        who.append(self._one("bike", r.uniform(-10, 10), r.uniform(0.3, 1.2), self.cfg.bike_speed, r.choice((1, -1))))
+        return who
+
+    def _event(self, cmd: str, now: float) -> str:
+        """The new events (also started by the live city)."""
+        if cmd == "oncoming":
+            self.oncoming_until = now + self.cfg.oncoming_s
+            return "A car coming the other way"
+        if cmd == "crowd":
+            return self._crossing(self._crowd(), "A crowd and a cyclist", now)
+        if cmd == "bike":
+            return self._crossing([self._one("bike", 0.0, 0.0, self.cfg.bike_speed, self._rng.choice((1, -1)))],
+                                  "A cyclist", now)
+        return self._crossing([self._one("person")], "Pedestrian", now)
 
     def log(self, text: str) -> None:
         """One line of the page's event log."""
@@ -69,13 +119,11 @@ class CityState:
                 if self.timer:
                     self.light = GREEN
                 text = "Traffic light on automatic cycle" if self.timer else "Traffic light on manual"
-            elif cmd == "pedestrian":
-                if self.places:                 # the car's place is known: he waits at the zebra for the car
-                    self.pedestrian_waiting = now + self.cfg.ped_wait_s
-                    text = "Pedestrian waiting at the zebra crossing"
-                else:
-                    self.pedestrian_until = now + self.cfg.pedestrian_s
-                    text = f"Pedestrian crossing ({self.cfg.pedestrian_s:g} s)"
+            elif cmd in ("pedestrian", "crowd", "bike", "oncoming"):
+                text = self._event(cmd, now)
+            elif cmd == "live":
+                self.live, self._live_next = not self.live, now + 2.0
+                text = "Live city on: things happen by themselves" if self.live else "Live city off"
             elif cmd == "slow":
                 self.slow_zone = not self.slow_zone
                 text = "Slow zone on" if self.slow_zone else "Slow zone off"
@@ -87,6 +135,7 @@ class CityState:
                 text = "Obstacle placed on the road" if self.obstacle else "Obstacle removed"
             elif cmd == "reset":
                 self.light, self.timer, self.pedestrian_until, self.pedestrian_waiting = GREEN, False, 0.0, 0.0
+                self.oncoming_until, self.live = 0.0, False
                 self.slow_zone = self.emergency = self.obstacle = False
                 text = "City reset"
             else:
@@ -114,10 +163,17 @@ class CityState:
             self.place = place
             if self.timer:
                 self.light = self._timer_light(now)
+            if self.live and now >= self._live_next:               # the live city: something happens
+                self._live_next = now + self._rng.uniform(*c.live_every_s)
+                busy = now < self.pedestrian_until or now < self.pedestrian_waiting
+                kind = "oncoming" if busy or self._rng.random() < 0.5 else \
+                    self._rng.choice(("pedestrian", "crowd", "bike"))
+                if kind != "oncoming" or now >= self.oncoming_until:
+                    self.events.append((round(now - self._t_start, 1), self._event(kind, now)))
             if place is not None and now < self.pedestrian_waiting and place["cross_cm"] <= c.ped_start_cm:
-                self.pedestrian_waiting = 0.0                      # the car is near: he crosses now
-                self.pedestrian_until = now + c.pedestrian_s
-                self.events.append((round(now - self._t_start, 1), "Pedestrian crossing at the zebra"))
+                self.pedestrian_waiting = 0.0                      # the car is near: they cross now
+                self.pedestrian_until, self.cross_t0 = now + self._cross_s(), now
+                self.events.append((round(now - self._t_start, 1), "Crossing at the zebra"))
             reason = ""
             red_here = self.light == RED and (place is None or place["stop_cm"] <= c.stop_at_cm)
             ped_here = now < self.pedestrian_until and (place is None or place["cross_cm"] <= c.stop_at_cm)
@@ -130,6 +186,11 @@ class CityState:
             elif self.light == RED and place is not None and place["stop_cm"] < 80.0 and speed > c.yellow_speed:
                 speed, reason = c.yellow_speed, "red light ahead"
             else:
+                k = self._oncoming_k(now)
+                if k is not None and speed > 0:                    # it passes on the left: keep a little right
+                    nudge = c.oncoming_nudge * math.sin(math.pi * min(1.0, max(0.0, (k - 0.3) / 0.65)))
+                    if nudge > 0.5:
+                        wheel, reason = min(100.0, wheel + nudge), "oncoming car: keeping right"
                 if self.light == YELLOW and speed > c.yellow_speed:
                     speed, reason = c.yellow_speed, "yellow light"
                 if self.slow_zone and speed > c.slow_zone_speed:
@@ -149,6 +210,12 @@ class CityState:
                     self.events.append((round(self.clock() - self._t_start, 1), "Car: driving on"))
                 self._last_reason = reason
 
+    def _oncoming_k(self, now: float):
+        """How far the oncoming car got: 0 = far ahead, 1 = past the car; None = none."""
+        if now >= self.oncoming_until:
+            return None
+        return 1.0 - (self.oncoming_until - now) / self.cfg.oncoming_s
+
     def status(self) -> dict:
         now = self.clock()
         with self._lock:
@@ -157,6 +224,10 @@ class CityState:
                 "timer": self.timer,
                 "pedestrian_s": round(max(0.0, self.pedestrian_until - now), 1),
                 "pedestrian_waiting": now < self.pedestrian_waiting,
+                "crossers": [dict(q) for q in self.crossers],
+                "cross_t": round(now - self.cross_t0, 2) if now < self.pedestrian_until else None,
+                "oncoming": self._oncoming_k(now),
+                "live": self.live,
                 "place": None if self.place is None else {k: round(float(v), 1) for k, v in self.place.items()},
                 "slow_zone": self.slow_zone,
                 "emergency": self.emergency,

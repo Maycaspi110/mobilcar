@@ -224,3 +224,62 @@ def test_the_map_finds_the_car_from_its_turns():
     i, sure = loc.estimate()
     gap = min(abs(i - true_i), loc.n - abs(i - true_i)) / loc.pts_cm
     assert loc.direction == -1 and sure > 0.35 and gap < 15.0, (loc.direction, sure, gap)
+
+
+def test_oncoming_car_keeps_the_car_a_little_right_and_ends():
+    clk = Clock()
+    city = CityState(CityConfig(oncoming_s=4.0, oncoming_nudge=6.0), clock=clk)
+    city.command("oncoming")
+    wheels = []
+    for _ in range(45):
+        wheels.append(city.apply(50.0, 15.0)[0])
+        clk.t += 0.1
+    assert max(wheels) > 55.0 and max(wheels) <= 56.0 and min(wheels) == 50.0   # only a little, only right
+    assert city.apply(50.0, 15.0) == (50.0, 15.0, "") and city.status()["oncoming"] is None
+    city.command("oncoming")
+    clk.t += 2.0
+    assert city.apply(50.0, 0.0)[0] == 50.0                    # standing still: no steering
+
+
+def test_crowd_and_cyclist_wait_for_the_car_and_then_all_cross():
+    clk = Clock()
+    city = CityState(CityConfig(pedestrian_s=4.0), clock=clk)
+    far = {"stop_cm": 300.0, "cross_cm": 150.0}
+    city.apply(50.0, 15.0, place=far)
+    city.command("crowd")
+    st = city.status()
+    assert st["pedestrian_waiting"] and len(st["crossers"]) >= 4
+    assert sum(q["kind"] == "bike" for q in st["crossers"]) == 1
+    assert city.apply(50.0, 15.0, place=far)[1] == 15.0        # far away: the car drives on
+    near = {"stop_cm": 300.0, "cross_cm": 20.0}
+    assert city.apply(50.0, 15.0, place=near)[1:] == (0.0, "pedestrian crossing")
+    longest = max(q["delay"] + 4.0 / q["speed"] for q in st["crossers"])
+    clk.t += longest - 0.1
+    assert city.apply(50.0, 15.0, place=near)[1] == 0.0        # someone is still on the zebra
+    clk.t += 0.2
+    assert city.apply(50.0, 15.0, place=near)[1] == 15.0
+
+
+def test_live_city_starts_things_by_itself_and_reset_stops_it():
+    clk = Clock()
+    city = CityState(clock=clk)
+    city.command("live")
+    n0 = len(city.events)
+    for _ in range(600):                                       # 60 s
+        city.apply(50.0, 15.0)
+        clk.t += 0.1
+    assert len(city.events) - n0 >= 4
+    city.command("reset")
+    assert not city.status()["live"]
+
+
+def test_driver_view_draws_on_a_frame():
+    from tools import city_hud
+    img = np.full((360, 640, 3), 120, np.uint8)
+    for wheel, speed in ((50, 14), (0, 14), (100, -45)):
+        out = img.copy()
+        city_hud.hud(out, wheel, speed)
+        city_hud.car_front(out, 300, 250, 5.0)
+        city_hud.cyclist(out, 200, 240, 60, -1)
+        city_hud.person(out, 400, 240, 60, True, 1.0)
+        assert out.shape == img.shape and (out != img).any()
