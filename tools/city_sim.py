@@ -131,6 +131,7 @@ class Car:
         self.history: list[tuple[float, float]] = [] # (ds, wheel) of the last seconds, for backing up
         self.backing = 0.0                           # px still to back up
         self.state = "DRIVING"
+        self.side = 0.0                              # px to the right (an oncoming car passing)
 
 
 class CitySim:
@@ -147,6 +148,7 @@ class CitySim:
 
     # ------------------------------------------------------------------ one step of the car
     def step(self, dt: float) -> tuple[float, float, str]:
+        self.city.tick()                                 # the live city starts things by itself
         st = self.city.status()
         car, tr = self.car, self.tr
         reason, v_goal = "", self.V_MAX
@@ -212,6 +214,15 @@ class CitySim:
                 while sum(h[0] for h in car.history) > 300:
                     car.history.pop(0)
             speed_pct = round(16.0 * car.v / self.V_MAX, 1)
+        # a car coming the other way: keep a little right while it passes (as the real car does)
+        k = st.get("oncoming")
+        goal = 0.0
+        if k is not None and car.v > 1 and car.state == "DRIVING":
+            goal = math.sin(math.pi * min(1.0, max(0.0, (k - 0.3) / 0.65)))
+            if goal > 0.1:
+                wheel = min(100.0, wheel + self.city.cfg.oncoming_nudge * goal)
+                reason = reason or "oncoming car: keeping right"
+        car.side += (goal * 14.0 - car.side) * min(1.0, 4.0 * dt)  # px to the right of the centre line
         state = car.state if car.state != "DRIVING" else ("STOPPED" if car.v < 1 else "DRIVING")
         self.city.report(wheel, speed_pct, state, reason)
         return wheel, speed_pct, reason
@@ -226,21 +237,38 @@ class CitySim:
         for k, (name, col) in enumerate((("red", (60, 60, 235)), ("yellow", (40, 210, 250)), ("green", (90, 200, 70)))):
             on = st["light"] == name
             cv2.circle(img, (lx, ly - 28 + 28 * k), 11, col if on else (75, 75, 75), -1, cv2.LINE_AA)
-        # pedestrian walking across the zebra
+        # who crosses the zebra: one pedestrian, a crowd, a cyclist (each at its own pace)
         if st["pedestrian_s"] > 0:
-            if self.ped_t0 is None:
-                self.ped_t0 = now
-            k = min(1.0, (now - self.ped_t0) / max(self.city.cfg.pedestrian_s, 0.1))
-            p, _, n = tr.at(tr.cross_s)
-            q = p + n * (LANE + 20) * (1 - 2 * k)
-            x, y = int(q[0]), int(q[1])
-            cv2.circle(img, (x, y - 22), 7, (60, 60, 60), -1, cv2.LINE_AA)
-            cv2.line(img, (x, y - 15), (x, y + 4), (60, 60, 60), 4)
-            sw = 6 if int(now * 4) % 2 else -6
-            cv2.line(img, (x, y + 4), (x + sw, y + 18), (60, 60, 60), 3)
-            cv2.line(img, (x, y + 4), (x - sw, y + 18), (60, 60, 60), 3)
-        else:
-            self.ped_t0 = None
+            p, ta, n = tr.at(tr.cross_s)
+            t_c = st.get("cross_t") or 0.0
+            for j, who in enumerate(st.get("crossers") or []):
+                k = min(1.0, max(0.0, (t_c - who["delay"]) * who["speed"] / max(self.city.cfg.pedestrian_s, 0.1)))
+                q = p + n * (LANE + 20) * (1 - 2 * k) * who["way"] + ta * who["off"]
+                x, y = int(q[0]), int(q[1])
+                if who["kind"] == "bike":
+                    d = n * 11 * who["way"]
+                    for e in (-1, 1):
+                        cv2.circle(img, tuple((q + d * e).astype(int)), 7, (40, 40, 40), 2, cv2.LINE_AA)
+                    cv2.line(img, tuple((q - d).astype(int)), tuple((q + d).astype(int)), (30, 30, 210), 3)
+                    cv2.circle(img, (x, y - 4), 7, (40, 150, 230), -1, cv2.LINE_AA)
+                    cv2.circle(img, (x, y - 4), 4, (230, 230, 240), -1, cv2.LINE_AA)
+                    continue
+                col = ((190, 110, 45), (60, 60, 200), (60, 160, 70), (40, 170, 230), (150, 70, 150))[j % 5]
+                cv2.circle(img, (x, y - 22), 7, (60, 60, 60), -1, cv2.LINE_AA)
+                cv2.line(img, (x, y - 15), (x, y + 4), col, 5)
+                sw = 6 if int(now * 4 + j) % 2 else -6
+                cv2.line(img, (x, y + 4), (x + sw, y + 18), (60, 60, 60), 3)
+                cv2.line(img, (x, y + 4), (x - sw, y + 18), (60, 60, 60), 3)
+        # a car coming the other way, on the other side of the road
+        k = st.get("oncoming")
+        if k is not None:
+            po, to, no = tr.at((car.s + (125.0 * (1.0 - k) - 8.0) * W / 70.0) % tr.len)   # cm -> px (board 70 cm)
+            po = po - no * LANE * 0.6
+            oc = np.array([po + to * 22 + no * 13, po + to * 22 - no * 13, po - to * 22 - no * 13,
+                           po - to * 22 + no * 13], np.int32)
+            cv2.fillPoly(img, [oc], (170, 60, 40), cv2.LINE_AA)
+            for e in (7, -7):
+                cv2.circle(img, tuple((po - to * 18 + no * e).astype(int)), 3, (200, 245, 255), -1)
         # obstacle box
         if self.obstacle_s is not None:
             p, t, n = tr.at(self.obstacle_s)
@@ -249,6 +277,7 @@ class CitySim:
             cv2.polylines(img, [box], True, (0, 0, 200), 2, cv2.LINE_AA)
         # the car
         p, t, n = tr.at(car.s)
+        p = p + n * car.side
         body = np.array([p + t * 22 + n * 13, p + t * 22 - n * 13, p - t * 22 - n * 13, p - t * 22 + n * 13], np.int32)
         cv2.fillPoly(img, [body], (35, 35, 35), cv2.LINE_AA)
         cv2.circle(img, tuple((p + t * 16 + n * 7).astype(int)), 3, (120, 230, 255), -1)

@@ -163,13 +163,7 @@ class CityState:
             self.place = place
             if self.timer:
                 self.light = self._timer_light(now)
-            if self.live and now >= self._live_next:               # the live city: something happens
-                self._live_next = now + self._rng.uniform(*c.live_every_s)
-                busy = now < self.pedestrian_until or now < self.pedestrian_waiting
-                kind = "oncoming" if busy or self._rng.random() < 0.5 else \
-                    self._rng.choice(("pedestrian", "crowd", "bike"))
-                if kind != "oncoming" or now >= self.oncoming_until:
-                    self.events.append((round(now - self._t_start, 1), self._event(kind, now)))
+            self._tick(now)
             if place is not None and now < self.pedestrian_waiting and place["cross_cm"] <= c.ped_start_cm:
                 self.pedestrian_waiting = 0.0                      # the car is near: they cross now
                 self.pedestrian_until, self.cross_t0 = now + self._cross_s(), now
@@ -209,6 +203,20 @@ class CityState:
                 elif self._last_reason:
                     self.events.append((round(self.clock() - self._t_start, 1), "Car: driving on"))
                 self._last_reason = reason
+
+    def tick(self) -> None:
+        """The live city's clock (CityState.apply calls it every frame; the simulator calls it itself)."""
+        with self._lock:
+            self._tick(self.clock())
+
+    def _tick(self, now: float) -> None:
+        if self.live and now >= self._live_next:                   # the live city: something happens
+            self._live_next = now + self._rng.uniform(*self.cfg.live_every_s)
+            busy = now < self.pedestrian_until or now < self.pedestrian_waiting
+            kind = "oncoming" if busy or self._rng.random() < 0.5 else \
+                self._rng.choice(("pedestrian", "crowd", "bike"))
+            if kind != "oncoming" or now >= self.oncoming_until:
+                self.events.append((round(now - self._t_start, 1), self._event(kind, now)))
 
     def _oncoming_k(self, now: float):
         """How far the oncoming car got: 0 = far ahead, 1 = past the car; None = none."""
