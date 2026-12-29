@@ -55,7 +55,7 @@ class AvoidConfig:
     # --- the object, as the camera cannot see all of it (only its base, from the front)
     obj_min_w_cm: float = 7.0   # at least this wide (the earbuds case: ~6)
     obj_depth_cm: float = 7.0   # and this long
-    margin_cm: float = 1.5      # free space kept round it
+    margin_cm: float = 2.0      # free space kept round it (29-12: at least 2 cm also while passing its corner)
     max_side_cm: float = 18.5   # the car's body never further than this sideways (the road), when no line is seen
     # 28-12 18:47: going round, the car left the board. Now it stays INSIDE the track: the body never crosses the
     # solid line (or the board's edge) the camera sees on that side (BoardObstacle.road_left_cm / road_right_cm),
@@ -65,9 +65,15 @@ class AvoidConfig:
     # --- driving the plan
     speed: float = 15.0         # forward speed while going round (full lock needs ~15: fix 13's lock floor)
     back_speed: float = 45.0    # % of the reverse range (car_link: 0x80 - (deadzone .. asg_reverse_max))
-    v_cm_s: float = 18.0        # the car's speed at `speed` when it could not be measured (2026-12-28: ~18-21)
+    v_cm_s: float = 14.0        # the car's speed at `speed` when it could not be measured (29-12: measured on
+                                # the approaches of 28-12 20:48 / 21:26, speed 13: 9-12 cm/s; 18 was ~25 % too fast)
     v_back_ratio: float = 0.8   # reverse speed / forward speed (not measured: reverse is slow on these ESCs)
     esc_tap_s: float = 0.12     # many RC speed controllers reverse only after "tap back, neutral, back"
+    # 29-12: the car's speed controller starts backing up ~1.0-1.5 s after it is told to (21:26: 0.8 s of reverse,
+    # the object stayed at 6.3 cm: the car never moved, then it turned into the object's corner and stopped again).
+    # A step in a new direction is timed from when the camera sees the car move (ObstacleDetector.moving):
+    move_wait_s: float = 3.0    # at most this long (no motion: it goes on, timed from then)
+    move_lag_s: float = 0.2     # the picture shows the motion this late (run 29-12 17:49: forward 0.2-0.25 s)
     safety_cm: float = 8.0      # going round, from "past it" on: something nearer than this in front = stop again,
     latency_s: float = 0.5      # ... once the step has run this long (the camera shows the past: ~0.3-0.5 s)
     history_s: float = 3.0
@@ -239,6 +245,9 @@ class ObstacleAvoider:
         self.moving = False         # the last command sent while driving had speed > 0
         self.braking = False
         self.v_meas: float | None = None                           # cm/s at self.v_speed, from the approach
+        self.back_scale, self.rev_moving, self._byp_t, self._plan_dist = 1.0, 0.0, 0.0, 0.0   # backing up: measured
+        self.cam_moving: bool | None = None    # the camera sees the car move (None = not known)
+        self._started = self._settled = False
         self.v_speed = 0.0
         self.approach: deque[tuple[float, float, float]] = deque()  # (t, dist cm, speed sent) while driving
         self.last_road = None                # (t, left, right): the track's edges last seen beside the object
@@ -296,10 +305,12 @@ class ObstacleAvoider:
             self.v_meas, self.v_speed = k * (sp - 5.0), sp
 
     # ---------------------------------------------------------------- every frame
-    def update(self, t: float, wheel: float, speed: float, obstacles, front_blocked: bool = False
-               ) -> tuple[float, float]:
-        """obstacles: this frame's BoardObstacle list (nearest first). Returns the (wheel, speed) to send."""
+    def update(self, t: float, wheel: float, speed: float, obstacles, front_blocked: bool = False,
+               moving: bool | None = None) -> tuple[float, float]:
+        """obstacles: this frame's BoardObstacle list (nearest first); moving: the camera sees the car move
+        (None = not known: steps are timed from when they are sent). Returns the (wheel, speed) to send."""
         c = self.cfg
+        self.cam_moving = moving
         near = next((o for o in obstacles if o.near), None)
         self.seen = self.seen + 1 if near is not None else 0
         if near is not None and self.state in ("DRIVE", "STOP", "LOOK"):
@@ -375,6 +386,8 @@ class ObstacleAvoider:
                 self._enter("BLOCKED", t)
                 return 50.0, 0.0
             self.step_i, self.step_t0 = 0, t
+            self.back_scale, self.rev_moving, self._byp_t = 1.0, 0.0, t   # measured while backing up (below)
+            self._started = self._settled = False               # this step's motion seen (new direction)
             self._enter("BYPASS", t)
 
         if self.state in ("HOLD", "BLOCKED"):
@@ -390,7 +403,7 @@ class ObstacleAvoider:
             return 50.0, 0.0
 
         if self.state == "BYPASS":
-            return self._bypass(t, near, front_blocked, wheel, speed)
+            return self._bypass(t, near, front_blocked, wheel, speed, obstacles)
         return wheel, speed
 
     def pause(self, dt: float) -> None:
@@ -411,6 +424,7 @@ class ObstacleAvoider:
     def _start_planning(self, t: float, obstacles) -> None:
         self.plan = None
         args = self._plan_inputs(t, obstacles)
+        self._plan_dist = args[0] if args is not None else 0.0
         if args is None:
             self._planner = None
             return
@@ -455,16 +469,67 @@ class ObstacleAvoider:
         # the cheaper side; the overtaking side (left) or the one with more room wins when close (10 %)
         return min(plans, key=lambda p: p.cost * (0.9 if p.side == first else 1.0))
 
-    def _bypass(self, t: float, near, front_blocked: bool, wheel: float, speed: float) -> tuple[float, float]:
+    def _measure_back(self, t: float, obstacles, moving: bool) -> None:
+        """Backing up with the object in front: the camera shows how far the car really went back (the object's
+        distance grows). That against how far it should have gone = the true speed / the one assumed; the rest of
+        the plan is timed with it (29-12: a car 20 % slower than assumed backed up too little and passed the
+        object's corner at 0 cm, a faster one swung out over the line; the sim's 36 cases)."""
+        c = self.cfg
+        step_dt = max(0.0, min(0.2, t - self._byp_t))
+        self._byp_t = t
+        if moving:
+            self.rev_moving += step_dt
+        seen = [o.dist_cm for o in (obstacles or ()) if o.dist_cm > 0]
+        m = self.rev_moving - c.latency_s                       # the camera shows the past
+        if not seen or m < 0.3:
+            return
+        should = self._v(c.speed) * c.v_back_ratio * m
+        moved = min(seen) - self._plan_dist
+        if should >= 1.5:
+            self.back_scale = float(np.clip(moved / should, 0.6, 1.6))
+
+    def _bypass(self, t: float, near, front_blocked: bool, wheel: float, speed: float,
+                obstacles=()) -> tuple[float, float]:
         c = self.cfg
         p = self.plan
         st = p.steps[self.step_i]
         fwd = st.direction > 0
-        v = self._v(c.speed) if fwd else self._v(c.speed) * c.v_back_ratio
+        first_back = all(s.direction < 0 for s in p.steps[:self.step_i + 1])   # still in the first backing up
+        # the speed measured on the way in is good for forward; without it, backing up tells it too
+        scale = self.back_scale if (not fwd or self.v_meas is None) else 1.0
+        v = (self._v(c.speed) if fwd else self._v(c.speed) * c.v_back_ratio) * scale
         dt = t - self.step_t0
         tap = 0.0
         if not fwd and (self.step_i == 0 or p.steps[self.step_i - 1].direction > 0) and c.esc_tap_s > 0:
             tap = 2 * c.esc_tap_s                                # "tap back, neutral" before the first reverse
+        new_dir = self.step_i == 0 or p.steps[self.step_i - 1].direction != st.direction
+        if new_dir and fwd and self.step_i > 0 and not self._settled and self.cam_moving is not None:
+            # from backing up to forward: first stand still (as the camera sees it), so that the forward motion's
+            # start can be seen too (the speed controller starts forward ~0.2 s late: the arc out came out short)
+            if self.cam_moving and dt < c.move_wait_s / 3:
+                self.reason = f"going round: {st.what}, stopping first ({p.text()})"
+                return 50.0, 0.0
+            self._settled = True
+            self.step_t0, dt = t, 0.0
+        if new_dir and not self._started and dt >= tap:
+            # the speed controller starts late (backing up ~1 s, forward ~0.2 s): keep sending, count from the
+            # first motion seen
+            if self.cam_moving is None:
+                self._started = True
+            elif self.cam_moving or dt - tap >= c.move_wait_s:
+                self._started = True
+                if self.cam_moving:                             # it began move_lag_s ago (not before the tap)
+                    self.step_t0 = t - tap - min(c.move_lag_s, dt - tap)
+                    dt = t - self.step_t0
+            if not self._started:
+                self.reason = f"going round: {st.what}, waiting for the car to move ({p.text()})"
+                if first_back:
+                    self._byp_t = t
+                return 50.0 + 50.0 * st.steer, (c.speed if fwd else -c.back_speed)
+        if first_back:
+            self._measure_back(t, obstacles, dt >= tap)
+        else:
+            self._byp_t = t
         self.reason = f"going round: {st.what} ({p.text()})"
         late = st.what in ("past it", "back in", "level") and dt > c.latency_s
         if fwd and late and near is not None and near.dist_cm <= c.safety_cm:
@@ -475,12 +540,13 @@ class ObstacleAvoider:
         if dt >= tap + st.cm / v:
             self.step_i += 1
             self.step_t0 = t
+            self._started = self._settled = False
             if self.step_i >= len(p.steps):
                 return self._drive_on(t, wheel, speed)
-            return self._bypass(t, near, front_blocked, wheel, speed)
+            return self._bypass(t, near, front_blocked, wheel, speed, obstacles)
         if dt < c.esc_tap_s and tap:
             return 50.0, -c.back_speed
-        if dt < tap:
+        if tap and dt < tap:
             return 50.0, 0.0
         w = 50.0 + 50.0 * st.steer
         return w, (c.speed if fwd else -c.back_speed)

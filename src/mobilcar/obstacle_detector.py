@@ -359,6 +359,10 @@ class BoardObstacleDetector:
         self.region = None
         self.front_blocked = False   # something right at the bumper, its base below the picture
         self.wheel = 50.0            # the steering now (set by the drive loop before detect): the strip bends
+        self.motion = 0.0            # how much the picture changed since the last frame (mean grey difference)
+        self.moving = False          # ... over MOVE_LEVEL two frames in a row = the car is moving (29-12)
+        self._grey = None
+        self._move_n = 0
 
     def ground_cm(self, x: float, row: float) -> tuple[float, float]:
         """(forward, sideways) cm on the board of a point at (x, row) of the working picture; + sideways = right."""
@@ -441,10 +445,24 @@ class BoardObstacleDetector:
         side = free[max(0, a):max(0, min(self.W, b))]
         return y - float(np.median(side)) if len(side) >= 4 else -99.0
 
+    MOVE_LEVEL = 1.5   # 29-12 runs: standing 0.0-0.8 (one frame of 2.0 now and then), driving / backing 1.5-12
+
+    def _motion(self, frame_bgr: np.ndarray) -> None:
+        """Is the car moving? (the speed controller starts backing up ~1 s after it is told to: runs 28-12 21:26,
+        29-12 17:49; the avoider counts the way back from when the picture starts to move)."""
+        g = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(frame_bgr, (80, 45), interpolation=cv2.INTER_AREA),
+                                          cv2.COLOR_BGR2GRAY), (3, 3), 0)
+        if self._grey is not None:
+            self.motion = float(np.mean(cv2.absdiff(self._grey, g)))
+            self._move_n = self._move_n + 1 if self.motion >= self.MOVE_LEVEL else 0
+            self.moving = self._move_n >= 2
+        self._grey = g
+
     def detect(self, frame_bgr: np.ndarray) -> list[BoardObstacle]:
         """Objects in the car's path, nearest first, in the frame's own pixels."""
         W, H = self.W, self.H
         fh, fw = frame_bgr.shape[:2]
+        self._motion(frame_bgr)
         small = cv2.GaussianBlur(cv2.resize(frame_bgr, (W, H), interpolation=cv2.INTER_AREA), (3, 3), 0)
         region, line = self._board(small)
         self._line = line

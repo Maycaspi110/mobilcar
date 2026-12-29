@@ -247,3 +247,18 @@ twice (a window and the app).
   map; while it passes the car keeps a little right (at most +6 % wheel, only while driving normally, never while
   going round). *Crowd + bike* (W), 3-5 people and a cyclist on the zebra; *Cyclist* (B); *Live city* (L), the city
   starts these by itself every 6-12 s. The car waits until everyone has crossed.
+
+## 29-12: why it stopped but did not go round, and the fix
+
+- **The speed controller starts backing up late.** In the 21:26 run the car was told to back up for 0.8 s and the
+  object stayed at 6.3 cm: it never moved. In the 17:49 run it moved only 1.1-1.5 s after the reverse began. The
+  plan was timed as if it moved at once, so it backed up nothing, turned into the object's corner and stopped again.
+  Now the detector says when the picture moves (`BoardObstacleDetector.moving`), and a reverse step is timed from
+  the first motion seen (at most 3 s of waiting). From reverse to forward it first stands still, then times the
+  forward step from its first motion too.
+- **The real car is slower than assumed:** on the approaches of 20:48 / 21:26 (speed 13) 9-12 cm/s; `v_cm_s` is now
+  14 at speed 15 (was 18). It is still measured on every approach when the object is seen early.
+- **2 cm round the object** (`margin_cm` 2.0), also while passing its corner.
+- Test (tests/sim_bypass.py, a speed controller that starts backing up 1.2 s late): old code 0 of 36 cases, now 27
+  of 36 (all 12 at the right speed; the rest: an object seen only at 14 cm with the speed 20-25 % off).
+  The 17:49 run was not on the board (board = 0 %: the camera saw the room), so it says nothing about the track.

@@ -198,7 +198,8 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             self.obstacle_list = self.obstacle_detector.detect(orig_frame)
             self._obs_size = orig_frame.shape[:2]
             w0, v0 = float(res.command.wheel), float(res.command.speed)
-            w, v = self.avoider.update(t, w0, v0, self.obstacle_list, self.obstacle_detector.front_blocked)
+            w, v = self.avoider.update(t, w0, v0, self.obstacle_list, self.obstacle_detector.front_blocked,
+                                       self.obstacle_detector.moving)
             if (w, v) != (w0, v0):
                 res.command.wheel, res.command.speed = float(w), float(v)
                 self._base_pipe._set_history(t, wheel=float(w), speed=float(v))

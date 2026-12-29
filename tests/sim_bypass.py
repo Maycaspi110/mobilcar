@@ -17,8 +17,11 @@ NEAR_CM = BoardObstacleDetector().ground_cm(160, BoardObstacleDetector.NEAR_ROW)
 
 
 def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, r_factor=1.0, go_around=True,
-        fps=25.0, seconds=14.0, cfg: AvoidConfig | None = None, road: tuple[float, float] | None = None):
-    """road = (left, right): the track's solid lines (y, cm), seen by the camera beside the object."""
+        fps=25.0, seconds=14.0, cfg: AvoidConfig | None = None, road: tuple[float, float] | None = None,
+        back_delay=0.0, fwd_delay=0.0, motion: bool = False):
+    """road = (left, right): the track's solid lines (y, cm), seen by the camera beside the object.
+    back_delay / fwd_delay: the speed controller starts moving this long after it is told to (29-12: backing up
+    ~1.0-1.5 s on the real car); motion: the avoider gets the camera's "moving" (0.2 s late)."""
     c = cfg or AvoidConfig(go_around=go_around)
     av = ObstacleAvoider(c)
     box = (obj_x, obj_x + obj_d, obj_y - obj_w / 2, obj_y + obj_w / 2)      # the real object, no margin
@@ -29,6 +32,7 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
     dt = 1.0 / fps
     t = 0.0
     esc = "neutral"
+    sign_t, last_sign, moved = 0.0, 0, deque()      # when the command's direction last changed; (t, moving)
     trace = out["trace"] = []
     while t < seconds:
         poses.append((t, x, y, psi))
@@ -57,7 +61,10 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
                     front_blocked = True
         # the lane driving: back to y = 0, heading 0 (a simple stand-in for Steady Drive)
         lane_w = max(0.0, min(100.0, 50.0 - 4.0 * y - 60.0 * psi))
-        w, v = av.update(t, lane_w, 16.0, obs, front_blocked)
+        while len(moved) > 1 and moved[1][0] <= t - 0.2 + 1e-9:
+            moved.popleft()
+        mv = (moved[0][1] if moved else False) if motion else None
+        w, v = av.update(t, lane_w, 16.0, obs, front_blocked, mv)
         av.wait_plan()
         out["states"].append(av.state)
         if av.plan is not None:
@@ -69,6 +76,12 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
         esc = "forward" if v > 0 else ("neutral" if v == 0 and esc != "back" or esc == "neutral" else "back")
         if v == 0:
             esc = "neutral"
+        sign = (v > 5.0) - (v < 0)
+        if sign != last_sign:
+            sign_t, last_sign = t, sign
+        if (sign < 0 and t - sign_t < back_delay) or (sign > 0 and t - sign_t < fwd_delay):
+            sp = 0.0                                   # the speed controller has not started yet
+        moved.append((t, abs(sp) > 0.5))
         trace.append((round(t, 2), av.state, round(w), round(v), round(x, 1), round(y, 1)))
         steer = (w - 50.0) / 50.0
         r = (c.r_right_cm if steer > 0 else c.r_left_cm) * r_factor

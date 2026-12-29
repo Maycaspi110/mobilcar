@@ -134,3 +134,27 @@ def test_blocked_looks_again_and_goes_round_when_a_way_is_found():
         if av.state == "BYPASS":
             break
     assert av.state == "BYPASS"
+
+
+def test_goes_round_when_the_speed_controller_starts_backing_up_late():
+    # 29-12: on the real car backing up starts ~1-1.5 s after it is told to (28-12 21:26: 0.8 s of reverse and the
+    # object stayed at 6.3 cm). The camera's "moving" times the way back; the object on either side, in its lane.
+    for oy, road, side in ((0.0, (-19.8, 8.2), "left"), (0.0, (-8.2, 19.8), "right"), (2.5, (-19.8, 8.2), "left"),
+                           (-2.5, (-8.2, 19.8), "right")):
+        r = sim_bypass.run(obj_y=oy, road=road, latency=0.4, seconds=20.0, back_delay=1.2, fwd_delay=0.2,
+                           motion=True)
+        assert not r["hit"] and r["passed"], (oy, road, r["plan"], r["final"])
+        assert r["min_gap"] >= 2.0 and road[0] <= r["body"][0] and r["body"][1] <= road[1], (r["min_gap"], r["body"])
+        assert side in r["plan"] and abs(r["final"][1]) < 2.0
+
+
+def test_detector_sees_the_car_move():
+    det = BoardObstacleDetector()
+    still = np.full((360, 640, 3), (205, 117, 191), np.uint8)
+    cv2.line(still, (100, 300), (500, 120), (30, 30, 30), 6)
+    for _ in range(3):
+        det.detect(still)
+    assert not det.moving
+    for k in range(3):
+        det.detect(np.roll(still, 25 * (k + 1), axis=1))
+    assert det.moving
