@@ -24,9 +24,9 @@ PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
  :root{
-  --bg:#0d1117;--panel:#151b23;--panel2:#1b222c;--line:#283140;--line2:#343f50;
-  --text:#e8ecf2;--mute:#8d97a8;--faint:#5d6778;--accent:#6b8afd;--accent2:#22305a;
-  --red:#ef4444;--amber:#f5a524;--green:#22c55e;--r:14px;--gap:16px}
+  --bg:#030816;--panel:rgba(9,20,44,.62);--panel2:rgba(16,34,70,.55);--line:rgba(96,165,250,.18);--line2:rgba(96,165,250,.30);
+  --text:#e6f1ff;--mute:#8fb0d8;--faint:#5f7fa8;--accent:#38bdf8;--accent2:rgba(56,189,248,.16);--glow:0 0 18px rgba(56,189,248,.35);
+  --red:#ef4444;--amber:#f5a524;--green:#22c55e;--r:16px;--gap:16px}
  *{box-sizing:border-box}
  html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,-apple-system,Arial,sans-serif}
  /* header */
@@ -93,9 +93,61 @@ PAGE = """<!DOCTYPE html>
  ul{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto}
  li{display:flex;gap:12px;padding:7px 0;border-bottom:1px solid #1f2631;font-size:13px}
  li:last-child{border-bottom:0} li span{color:var(--faint);min-width:46px;font-variant-numeric:tabular-nums}
+ /* ---- space / tech theme (28-12, May) ---- */
+ html{background:radial-gradient(1200px 700px at 70% -10%,rgba(56,189,248,.16),transparent 60%),
+  radial-gradient(900px 600px at -10% 110%,rgba(129,140,248,.18),transparent 60%),var(--bg);min-height:100%}
+ body{background:transparent}
+ #bg{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+ header{background:rgba(3,8,22,.62);backdrop-filter:blur(14px) saturate(140%);border-bottom:1px solid var(--line2);
+  box-shadow:0 1px 0 rgba(56,189,248,.25),0 8px 30px rgba(0,0,0,.35)}
+ header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;
+  background:linear-gradient(90deg,transparent,#38bdf8,#a78bfa,transparent);opacity:.8}
+ .logo{width:38px;height:38px;border-radius:0;background:none;filter:drop-shadow(0 0 8px rgba(56,189,248,.7))}
+ h1{font-size:18px;font-weight:700;letter-spacing:2.5px;text-transform:uppercase;
+  background:linear-gradient(90deg,#e0f2ff,#7dd3fc 45%,#c4b5fd);-webkit-background-clip:text;background-clip:text;color:transparent}
+ .sub{color:var(--mute);letter-spacing:.6px}
+ .pill{background:rgba(16,34,70,.55);border-color:var(--line2);color:#bcd7f5;backdrop-filter:blur(6px)}
+ .panel{position:relative;background:linear-gradient(160deg,rgba(14,30,64,.70),rgba(6,14,32,.62));border:1px solid var(--line);
+  backdrop-filter:blur(12px) saturate(130%);box-shadow:0 0 0 1px rgba(56,189,248,.05) inset,0 12px 40px rgba(0,0,0,.45),0 0 30px rgba(56,189,248,.06);
+  overflow:visible}
+ .panel::before,.panel::after{content:"";position:absolute;width:18px;height:18px;border:2px solid #38bdf8;pointer-events:none;
+  filter:drop-shadow(0 0 4px rgba(56,189,248,.9))}
+ .panel::before{top:-1px;left:-1px;border-right:0;border-bottom:0;border-top-left-radius:var(--r)}
+ .panel::after{bottom:-1px;right:-1px;border-left:0;border-top:0;border-bottom-right-radius:var(--r)}
+ .ph{border-bottom:1px solid var(--line)}
+ .ph h2{color:#7dd3fc;letter-spacing:2px;display:flex;align-items:center;gap:8px}
+ .ph h2::before{content:"";width:7px;height:7px;border-radius:50%;background:#38bdf8;box-shadow:0 0 10px #38bdf8;animation:pulse 2s infinite}
+ @keyframes pulse{50%{opacity:.35}}
+ .media{position:relative;background:rgba(2,6,16,.75);border-radius:0 0 var(--r) var(--r)}
+ .media img{border-radius:10px;box-shadow:0 0 0 1px rgba(56,189,248,.25),0 0 24px rgba(56,189,248,.15)}
+ .media::after{content:"";position:absolute;inset:10px;border-radius:10px;pointer-events:none;
+  background:repeating-linear-gradient(0deg,rgba(125,211,252,.05) 0 1px,transparent 1px 3px)}
+ button{background:linear-gradient(180deg,rgba(22,44,88,.65),rgba(10,24,52,.65));border:1px solid var(--line2);color:#e6f1ff;
+  backdrop-filter:blur(6px);letter-spacing:.3px}
+ button:hover{background:linear-gradient(180deg,rgba(30,64,120,.75),rgba(14,34,72,.75));border-color:#38bdf8;box-shadow:var(--glow)}
+ button.on{background:linear-gradient(180deg,rgba(56,189,248,.35),rgba(56,189,248,.12));border-color:#38bdf8;
+  box-shadow:0 0 0 1px #38bdf8 inset,var(--glow)}
+ button.danger{background:linear-gradient(180deg,rgba(239,68,68,.22),rgba(239,68,68,.08))}
+ button.danger:hover{box-shadow:0 0 18px rgba(239,68,68,.45);border-color:#f87171}
+ kbd{color:#7dd3fc;border-color:rgba(56,189,248,.4)}
+ .housing{background:rgba(2,6,16,.85);border-color:var(--line2)}
+ .bar{background:rgba(56,189,248,.10);box-shadow:0 0 0 1px rgba(56,189,248,.15) inset}
+ .fill{background:linear-gradient(90deg,#38bdf8,#a78bfa);box-shadow:0 0 10px rgba(56,189,248,.7)}
+ li{border-bottom:1px solid rgba(96,165,250,.12)} li span{color:#7dd3fc}
+ .chip.go{box-shadow:0 0 14px rgba(34,197,94,.35)} .chip.stop{box-shadow:0 0 14px rgba(239,68,68,.35)}
+ .chip.wait{box-shadow:0 0 14px rgba(245,165,36,.35)}
+ main.novideo{grid-template-columns:minmax(0,1fr) 380px;max-width:1500px;margin:0 auto}
+ main.novideo #mapImg{max-height:80vh}
+ ::-webkit-scrollbar{width:8px} ::-webkit-scrollbar-thumb{background:rgba(56,189,248,.3);border-radius:8px}
 </style></head><body>
+<canvas id="bg"></canvas>
 <header>
- <div class="brand"><div class="logo"><i></i></div>
+ <div class="brand"><div class="logo"><svg viewBox="0 0 40 40" width="38" height="38"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#7dd3fc"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+<polygon points="20,2 36,11 36,29 20,38 4,29 4,11" fill="rgba(56,189,248,.12)" stroke="url(#lg)" stroke-width="2"/>
+<polygon points="20,9 30,14.5 30,25.5 20,31 10,25.5 10,14.5" fill="none" stroke="#38bdf8" stroke-width="1" opacity=".6"/>
+<circle cx="20" cy="20" r="4" fill="#7dd3fc"/><path d="M20 9v7M30 14.5l-6 3.5M30 25.5l-6-3.5M20 31v-7M10 25.5l6-3.5M10 14.5l6 3.5" stroke="#7dd3fc" stroke-width="1"/>
+</svg></div>
   <div><h1>City Traffic Control</h1><div class="sub">mobilcar final project</div></div></div>
  <span class="pill" id="source">-</span>
  <div class="hstat">
@@ -155,6 +207,36 @@ PAGE = """<!DOCTYPE html>
  </aside>
 </main>
 <script>
+/* the space background: drifting points joined by light lines, stars and slow light waves (cheap: ~30 fps) */
+(function(){
+ const cv=document.getElementById('bg'), cx=cv.getContext('2d');
+ const still=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+ let W=0,H=0,P=[],S=[],t=0,last=0;
+ function size(){ W=cv.width=innerWidth; H=cv.height=innerHeight;
+  const n=Math.min(90,Math.round(W*H/22000));
+  P=[...Array(n)].map(()=>({x:Math.random()*W,y:Math.random()*H,vx:(Math.random()-.5)*.25,vy:(Math.random()-.5)*.25,r:Math.random()*1.6+.6}));
+  S=[...Array(160)].map(()=>({x:Math.random()*W,y:Math.random()*H,a:Math.random()*.6+.1,p:Math.random()*6})); }
+ function frame(ms){
+  if(!still) requestAnimationFrame(frame); if(ms-last<33) return; last=ms; t+=.016;
+  cx.clearRect(0,0,W,H);
+  for(const s of S){ cx.globalAlpha=s.a*(.6+.4*Math.sin(t*1.5+s.p)); cx.fillStyle='#cfe8ff'; cx.fillRect(s.x,s.y,1.2,1.2); }
+  cx.globalAlpha=1;
+  for(let k=0;k<3;k++){ cx.beginPath();                       // light waves across the screen
+   for(let x=0;x<=W;x+=12){ const y=H*(.32+.18*k)+Math.sin(x*.004+t*(.6+.2*k)+k)*28+Math.sin(x*.011-t)*8;
+    x?cx.lineTo(x,y):cx.moveTo(x,y); }
+   cx.strokeStyle=k==1?'rgba(167,139,250,.10)':'rgba(56,189,248,.10)'; cx.lineWidth=1.4; cx.stroke(); }
+  for(const p of P){ p.x+=p.vx; p.y+=p.vy; if(p.x<0||p.x>W) p.vx*=-1; if(p.y<0||p.y>H) p.vy*=-1; }
+  for(let i=0;i<P.length;i++) for(let j=i+1;j<P.length;j++){
+   const a=P[i],b=P[j],d=Math.hypot(a.x-b.x,a.y-b.y);
+   if(d<140){ cx.strokeStyle='rgba(56,189,248,'+(.22*(1-d/140))+')'; cx.lineWidth=1; cx.beginPath(); cx.moveTo(a.x,a.y); cx.lineTo(b.x,b.y); cx.stroke(); } }
+  for(const p of P){ cx.beginPath(); cx.arc(p.x,p.y,p.r,0,7); cx.fillStyle='rgba(125,211,252,.85)';
+   cx.shadowColor='#38bdf8'; cx.shadowBlur=8; cx.fill(); cx.shadowBlur=0; }
+ }
+ addEventListener('resize',size); size();
+ if(still){ last=-1e9; frame(0); } else requestAnimationFrame(frame);
+})();
+</script>
+<script>
 const $ = id => document.getElementById(id);
 async function finish(){ if(!confirm('Finish the drive? The car stops and the run is saved.')) return;
   try{ await fetch('/finish',{method:'POST'}); }catch(e){} $('b_fin').textContent='Saving the run...'; }
@@ -176,6 +258,7 @@ async function poll(){
   $('conn').innerHTML = '<span class="dot"></span>connected';
   $('source').textContent = s.source;
   $('videoCard').style.display = s.has_video ? '' : 'none';
+  document.querySelector('main').classList.toggle('novideo', !s.has_video);
   $('b_fin').style.display = s.can_finish ? '' : 'none';
   $('mapHint').textContent = s.place ? ('The map follows the car (its turns, seen by the camera). Stop line in '
       + Math.round(s.place.stop_cm) + ' cm, zebra crossing in ' + Math.round(s.place.cross_cm) + ' cm. Click to correct.')
