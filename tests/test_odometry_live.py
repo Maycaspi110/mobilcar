@@ -203,3 +203,58 @@ def test_the_raw_odometry_and_the_map_are_saved(tmp_path):
     core.save(tmp_path)
     lines = (tmp_path / "odometry_raw.csv").read_text().splitlines()
     assert lines[0].startswith("t,raw_x_m") and len(lines) == 6
+
+
+def test_turning_while_stopped_marks_the_lap_moved_by_hand_but_the_coast_down_does_not():
+    from tools.odometry_live import OdometryCore
+
+    core = OdometryCore(FakeDrive)                     # the fake car turns 1 degree each frame
+    for i in range(10):
+        core.step(RES, FRAME, i * 0.04, 50.0, 20.0)
+    for i in range(10, 22):                            # a stop command: 0.44 s of rolling on is the coast-down
+        core.step(RES, FRAME, i * 0.04, 50.0, 0.0)
+    assert not core._hand
+    for i in range(22, 30):                            # moving again
+        core.step(RES, FRAME, i * 0.04, 50.0, 20.0)
+    for i in range(30, 70):                            # stopped 1.6 s yet turning 40 degrees: lifted by hand
+        core.step(RES, FRAME, i * 0.04, 50.0, 0.0)
+    assert core._hand
+
+
+def test_a_lap_needs_the_same_view_direction_and_a_lap_length_and_the_mean_leaves_out_hand_laps():
+    from tools.odometry_live import OdometryCore
+
+    core = OdometryCore(FakeDrive)
+    m = core.drive.learner
+    m.lap_distance = 2.6
+    m.start_view = SimpleNamespace(_detect=lambda f: "feats", match_features=lambda a, b: (90, math.radians(30)))
+    core.lap = lambda: np.zeros((100, 2))
+    core._lap_i, core._vis_ref = 2, "ref"
+    core._vis_last = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    for k in range(4):
+        core._visual_lap(FRAME, 1.0 + k * 0.04)
+    assert core._vis_peak is None                      # 30 degrees off the start view: not the start
+    m.start_view.match_features = lambda a, b: (90, math.radians(4))
+    for k in range(4):
+        core._visual_lap(FRAME, 2.0 + k * 0.04)
+    assert core._vis_peak is not None
+    core.raw, core.raw_dist = (0.0, 0.0, math.radians(-350.0)), 1.2
+    core._close_visual_lap((90, 12.0, math.radians(-350.0), 1.2, 0.0, 0.0, math.radians(4)))
+    assert core.vlaps == [] and core.vis_rejected == 1     # 1.2 m of a 2.6 m lap is not a lap
+    core._close_visual_lap((90, 12.0, math.radians(-350.0), 2.6, 0.0, 0.0, math.radians(4)))
+    lap = core.vlaps[-1]
+    assert abs(lap["true_deg"] - (-356.0)) < 1e-6 and abs(lap["err_deg"] - 6.0) < 1e-6   # -360 + 4
+    core._hand = True
+    core._close_visual_lap((90, 24.0, math.radians(-730.0), 5.2, 0.0, 0.0, math.radians(4)))
+    assert core.vlaps[-1]["note"] == "moved by hand" and abs(core.vlaps[-1]["err_deg"] - (-20.0)) < 1e-6
+    s = core.lap_stats()
+    assert s["laps_counted"] == 1 and abs(s["lap_err_mean_deg"] - 6.0) < 1e-6   # shown, not averaged
+
+
+def test_save_makes_its_folder(tmp_path):
+    from tools.odometry_live import OdometryCore
+
+    core = OdometryCore(FakeDrive)
+    core.step(RES, FRAME, 0.0, 50.0, 20.0)
+    core.save(tmp_path / "a" / "b")
+    assert (tmp_path / "a" / "b" / "odometry_laps.csv").exists()

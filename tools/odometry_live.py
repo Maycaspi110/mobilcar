@@ -28,6 +28,8 @@ import time
 from collections import deque
 from types import SimpleNamespace
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -35,6 +37,9 @@ VARIANTS = ("arc", "improved", "haim")
 WHEELBASE_M = 0.044                 # May's measurement (config/odometry/car.json)
 PATH_BGR = (255, 198, 100)          # #64c6ff, the app's map line
 MODES = ("city", "odometry")
+SLOTS = 6                           # shared-memory frame ring: up to 4 frames (160 ms) wait while SIFT runs
+AUTOSAVE_S = 10.0
+AUTOSAVE_DIR = Path(__file__).resolve().parents[1] / "outputs" / "odometry" / "live_last"
 
 
 def make_drive(cfg, variant: str = "arc", loop: bool = True):
@@ -53,6 +58,8 @@ def make_drive(cfg, variant: str = "arc", loop: bool = True):
     learner.board_cm = None                                   # no scaling to the board's size
     if not loop:
         learner._check_learning_closure = lambda *a, **k: None    # no lap closure
+    else:
+        learner.fix_filter = True           # landmark fixes fused by uncertainty (run 12:49: 2 m drift p90 11.6 -> 8.7 %)
     if variant in ("improved", "arc"):
         from mobilcar import odometry_vo
         odometry_vo.install(learner, variant)
@@ -97,6 +104,21 @@ class OdometryCore:
         self._was_learning = True
         self._t = None
         self.trail = [(0.0, 0.0)]           # the first lap as it is learned (map frame)
+        self.laps: list[dict] = []          # one row per lap driven on the learned map (raw odometry measures)
+        self.vlaps: list[dict] = []         # one row per lap between VISUAL returns to the start view
+        self.vis_rejected = 0               # returns refused: too soon or too short to be a lap
+        self._vis_ref = None
+        self._vis_last = None
+        self._vis_peak = None
+        self._vis_n = 0
+        self._stand_turn = 0.0              # |turn| measured while the drive commands a stop
+        self._stop_since = None
+        self._hand = False                  # this lap: the car turned while stopped (lifted / carried by hand)
+        self._lap_i = None                  # the car's index on the learned lap (the last frame)
+        self._lap_start = None              # (t, raw x, y, yaw, raw dist) at the last start crossing
+        from mobilcar.map_follow import MapShadow
+        self.shadow = MapShadow()
+        self.shadow_cmd = None
         self.back = [False]
         self.reading = self._blank()
 
@@ -106,7 +128,11 @@ class OdometryCore:
                 "dist_cm": 0.0, "speed_cm_s": None, "rate_deg_s": None, "steer_deg": None, "radius_cm": None,
                 "motion": "unknown", "conf": 0.0, "conf_heading": 0.0, "conf_speed": 0.0, "frames": 0,
                 "dropped": 0, "phase": "learning", "lap_cm": None, "fixes": 0, "laps": 0.0,
-                "raw_gap_cm": None, "raw_gap_deg": None}
+                "raw_gap_cm": None, "raw_gap_deg": None, "lap_count": 0,
+                "shadow_mode": None, "shadow_wheel": None, "shadow_speed": None, "shadow_reason": "",
+                "drive_wheel": None, "drive_speed": None, "map_conf": 0.0, "laps_table": [],
+                "lap_rotation_deg": None, "hand_moved": False, "lap_err_mean_deg": None, "lap_err_max_deg": None,
+                "laps_counted": 0}
 
     def lap(self):
         m = self.drive.learner
@@ -137,6 +163,16 @@ class OdometryCore:
         self.raw = (a + math.cos(h) * x_step - math.sin(h) * lat, b + math.sin(h) * x_step + math.cos(h) * lat,
                     h + turn)
         self.raw_dist += max(x_step, 0.0)
+        if float(speed) <= 0.0:             # stopped by command, yet the camera turns: the car is moved by hand
+            if self._stop_since is None:
+                self._stop_since = t
+            if t - self._stop_since > self.COAST_S:     # past the coast-down (in the recordings it ends within 0.5 s)
+                self._stand_turn += abs(turn)
+                if self._stand_turn > self.HAND_TURN:
+                    self._hand = True
+        else:
+            self._stop_since = None
+            self._stand_turn = 0.0
         # a visual fix: the map's pose jumped; the drawn car eases over EASE_S
         closed = m.centerline is not None and self._was_learning
         self._was_learning = m.centerline is None
@@ -184,6 +220,19 @@ class OdometryCore:
         if phase == "localized":            # how far the raw odometry has drifted from the localized map
             gap = math.hypot(rx - m.pose[0], ry - m.pose[1]) * 100
             gap_deg = math.degrees(math.atan2(math.sin(ryaw - m.pose[2]), math.cos(ryaw - m.pose[2])))
+        self._count_lap(t)
+        try:
+            self._visual_lap(frame, t)
+        except Exception as exc:
+            print(f"visual lap: {exc!r}")
+        lane_ok = bool(cue is not None and cue.command is not None and cue.command.state == "TRACKING"
+                       and cue.confidence >= 0.42)
+        try:
+            sc = self.shadow.step(m, t, None if v is None else v, lane_ok, float(speed))
+        except Exception as exc:            # the shadow must never stop the map
+            sc = None
+            print(f"shadow: {exc!r}")
+        self.shadow_cmd = sc
         hd = (math.degrees(shown[2]) + 180.0) % 360.0 - 180.0
         self.reading = {"t": t, "x": float(shown[0]), "y": float(shown[1]), "yaw_deg": math.degrees(ryaw),
                         "heading_deg": hd, "dtheta_deg": math.degrees(turn), "dist_cm": self.raw_dist * 100,
@@ -195,9 +244,117 @@ class OdometryCore:
                         "frames": int(m.motion_frames + m.missed_motion), "dropped": 0, "phase": phase,
                         "lap_cm": None if not lap_m else lap_m * 100, "fixes": int(m.landmark_fixes),
                         "laps": float(m.distance / lap_m) if lap_m else 0.0,
-                        "raw_gap_cm": gap, "raw_gap_deg": gap_deg}
+                        "raw_gap_cm": gap, "raw_gap_deg": gap_deg, "lap_count": len(self.vlaps),
+                        "shadow_mode": None if sc is None else sc.mode,
+                        "shadow_wheel": None if sc is None else sc.wheel,
+                        "shadow_speed": None if sc is None else sc.speed,
+                        "shadow_reason": "" if sc is None else sc.reason,
+                        "drive_wheel": float(wheel), "drive_speed": float(speed),
+                        "map_conf": 0.0 if sc is None else sc.map_conf,
+                        "laps_table": [dict(x) for x in self.vlaps[-12:]],
+                        "lap_rotation_deg": None if self._vis_last is None else math.degrees(ryaw - self._vis_last[1]),
+                        "hand_moved": self._hand, **self.lap_stats()}
         self.log.append((round(t, 4), rx, ry, ryaw, self.raw_dist, float(m.pose[0]), float(m.pose[1]),
-                         float(m.pose[2]), phase, int(m.landmark_fixes)))
+                         float(m.pose[2]), phase, int(m.landmark_fixes), float(wheel), float(speed),
+                         "" if sc is None else sc.mode, "" if sc is None or sc.wheel is None else round(sc.wheel, 1),
+                         "" if sc is None or sc.speed is None else round(sc.speed, 1)))
+
+    VIS_MIN_INLIERS = 40                    # a return to the start view (StartView.MIN_INLIERS)
+    VIS_WINDOW = 0.18                       # look for it within this share of the lap around the start
+    VIS_MAX_TURN = math.radians(20)         # the return view must face the way the start view does
+    COAST_S = 0.5                           # after a stop command the car still rolls (and turns) this long
+    HAND_TURN = math.radians(20)            # turned more than this while standing: lifted or carried by hand
+
+    def _visual_lap(self, frame, t: float) -> None:
+        """A lap ends at the VISUAL return to the start view (SIFT + RANSAC, as tools/odometry_laps.py): the inlier
+        peak near the start. The true turn of the lap is 360 deg x laps + the change of the view's own rotation
+        against the reference (measured in the image), so the angle error is measured without any lap-end error.
+        The reference is the camera frame at the first start crossing on the learned map."""
+        m = self.drive.learner
+        lap = self.lap()
+        if lap is None or self._lap_i is None:
+            return
+        n = len(lap)
+        frac = self._lap_i / n
+        near = frac < self.VIS_WINDOW or frac > 1.0 - self.VIS_WINDOW
+        sv = m.start_view
+        rx, ry, ryaw = self.raw
+        if self._vis_ref is None:
+            if self._lap_start is not None and frac < 0.05:  # just crossed the start: this view is the reference
+                feats = sv._detect(frame)
+                if feats is not None:
+                    self._vis_ref = feats
+                    self._hand = False      # what happened before the first lap is not in any lap
+                    self._vis_last = (t, ryaw, self.raw_dist, rx, ry, 0.0)
+            return
+        peak = self._vis_peak
+        if not near:
+            if peak is not None:
+                self._close_visual_lap(peak)
+            self._vis_peak = None
+            return
+        self._vis_n += 1
+        if self._vis_n % 2:                       # every second frame (SIFT is the costly part)
+            return
+        match = sv.match_features(sv._detect(frame), self._vis_ref)
+        inl, turn = (match if match is not None else (0, 0.0))
+        if (inl >= self.VIS_MIN_INLIERS and abs(turn) <= self.VIS_MAX_TURN
+                and (peak is None or inl > peak[0])):     # the same place AND the same direction as the start view
+            self._vis_peak = (inl, t, ryaw, self.raw_dist, rx, ry, float(turn))
+        elif peak is not None and inl < 0.6 * peak[0]:
+            self._close_visual_lap(peak)
+            self._vis_peak = None
+
+    def lap_stats(self) -> dict:
+        """Over the laps driven (not the ones the car was moved by hand in): mean |error|, max |error|."""
+        e = [abs(x["err_deg"]) for x in self.vlaps if not x.get("note")]
+        if not e:
+            return {"lap_err_mean_deg": None, "lap_err_max_deg": None, "laps_counted": 0}
+        return {"lap_err_mean_deg": float(np.mean(e)), "lap_err_max_deg": float(np.max(e)), "laps_counted": len(e)}
+
+    def _close_visual_lap(self, peak) -> None:
+        inl, t, ryaw, dist, rx, ry, turn = peak
+        t0, yaw0, d0, x0, y0, turn0 = self._vis_last
+        lap_m = getattr(self.drive.learner, "lap_distance", 0.0) or 0.0
+        if t - t0 < 3.0 or dist - d0 < max(1.0, 0.6 * lap_m):   # the same pass of the start, not a lap
+            self.vis_rejected += 1
+            return
+        raw_turn = math.degrees(ryaw - yaw0)
+        laps = max(1, round(abs(raw_turn) / 360.0))
+        true = math.copysign(360.0 * laps, raw_turn) + math.degrees(turn - turn0)
+        err = raw_turn - true
+        row = {"lap": len(self.vlaps) + 1, "time_s": t - t0, "length_cm": (dist - d0) * 100, "turn_deg": raw_turn,
+               "true_deg": true, "err_deg": err, "err_pct": 100.0 * err / abs(true) if true else 0.0,
+               "closure_cm": math.hypot(rx - x0, ry - y0) * 100, "inliers": int(inl), "t_end": t,
+               "note": "moved by hand" if self._hand else ""}
+        self._hand = False
+        self.vlaps.append(row)
+        self._vis_last = (t, ryaw, dist, rx, ry, turn)
+
+    def _count_lap(self, t: float) -> None:
+        """A lap ends when the localized car passes the learned lap's start. Its row is measured on the RAW
+        odometry (never corrected): length, total turn, the turn's error against 360 deg, and how far the raw
+        position is from where the lap started (on a closed lap it would be 0)."""
+        m = self.drive.learner
+        lap = self.lap()
+        if lap is None or len(lap) < 10:
+            return
+        n = len(lap)
+        i = int(np.argmin(np.linalg.norm(lap - m.pose[:2], axis=1)))
+        rx, ry, ryaw = self.raw
+        now = (t, rx, ry, ryaw, self.raw_dist)
+        prev, self._lap_i = self._lap_i, i
+        if prev is None:
+            return
+        if prev > 0.75 * n and i < 0.25 * n:                 # passed the start, forward
+            if self._lap_start is not None:
+                t0, x0, y0, yaw0, d0 = self._lap_start
+                turn = math.degrees(ryaw - yaw0)
+                full = 360.0 * (1 if turn >= 0 else -1) * max(1, round(abs(turn) / 360.0))
+                self.laps.append({"lap": len(self.laps) + 1, "time_s": t - t0, "length_cm": (self.raw_dist - d0) * 100,
+                                  "turn_deg": turn, "err_360_deg": turn - full,
+                                  "closure_cm": math.hypot(rx - x0, ry - y0) * 100, "t_end": t})
+            self._lap_start = now
 
     def view(self):
         """(path, reverse mask, closed): the learned lap once there is one, else the first lap as it is learned."""
@@ -209,12 +366,24 @@ class OdometryCore:
     def save(self, folder) -> None:
         import csv
         from pathlib import Path
+        Path(folder).mkdir(parents=True, exist_ok=True)
         path = Path(folder) / "odometry_raw.csv"
         with path.open("w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["t", "raw_x_m", "raw_y_m", "raw_yaw_rad", "raw_dist_m", "map_x_m", "map_y_m", "map_yaw_rad",
-                        "phase", "landmark_fixes"])
+                        "phase", "landmark_fixes", "drive_wheel", "drive_speed", "shadow_mode", "shadow_wheel",
+                        "shadow_speed"])
             w.writerows(self.log)
+        with (Path(folder) / "odometry_laps.csv").open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["lap", "time_s", "length_cm", "turn_deg", "true_deg", "err_deg", "err_pct",
+                                              "closure_cm", "inliers", "t_end", "note"])
+            w.writeheader()
+            w.writerows(self.vlaps)
+        with (Path(folder) / "odometry_laps_by_map_index.csv").open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["lap", "time_s", "length_cm", "turn_deg", "err_360_deg", "closure_cm",
+                                              "t_end"])
+            w.writeheader()
+            w.writerows(self.laps)
 
 
 def rotation_step(pose, x, lat, turn):
@@ -300,8 +469,8 @@ class MapPainter:
 
 # ---------------------------------------------------------------------------------------------------- process
 def _child(cfg, variant, shm_name, shape, jobs, ctrl, out, want_map):
-    """The odometry process: low priority, few OpenCV threads, frames from shared memory (two slots: the drive
-    writes the slot the process is not reading; the job names its slot)."""
+    """The odometry process: low priority, few OpenCV threads, frames from shared memory (a ring of SLOTS: the
+    queue holds at most SLOTS - 2 jobs, so the drive never writes a slot the process may still read)."""
     try:
         import psutil
         p = psutil.Process()
@@ -311,11 +480,11 @@ def _child(cfg, variant, shm_name, shape, jobs, ctrl, out, want_map):
     cv2.setNumThreads(2)
     from multiprocessing import shared_memory
     shm = shared_memory.SharedMemory(name=shm_name)
-    buf = np.ndarray((2,) + tuple(shape), np.uint8, buffer=shm.buf)
+    buf = np.ndarray((SLOTS,) + tuple(shape), np.uint8, buffer=shm.buf)
     core = OdometryCore(lambda: make_drive(cfg, variant))
     painter = MapPainter()
     out.put(("ready", None))
-    last_map = 0.0
+    last_map = last_save = 0.0
     try:
         while True:
             try:
@@ -350,10 +519,26 @@ def _child(cfg, variant, shm_name, shape, jobs, ctrl, out, want_map):
             now = time.monotonic()
             if want_map.value and now - last_map >= 0.12:
                 last_map = now
-                ok, jpg = cv2.imencode(".jpg", painter.draw(core.reading, *core.view()),
-                                       [cv2.IMWRITE_JPEG_QUALITY, 80])
-                if ok:
-                    out.put(("map", jpg.tobytes()))
+                try:                                        # a drawing error must not end the odometry
+                    ok, jpg = cv2.imencode(".jpg", painter.draw(core.reading, *core.view()),
+                                           [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    if ok:
+                        out.put(("map", jpg.tobytes()))
+                except Exception as exc:
+                    print(f"odometry map: {exc!r}")
+            if now - last_save >= AUTOSAVE_S:               # run 15:56 lost its files: keep a copy as it goes
+                last_save = now
+                try:
+                    AUTOSAVE_DIR.mkdir(parents=True, exist_ok=True)
+                    core.save(AUTOSAVE_DIR)
+                except Exception as exc:
+                    print(f"odometry autosave: {exc!r}")
+    except Exception as exc:
+        print(f"odometry process stopped: {exc!r}")
+        try:
+            out.put(("error", repr(exc)))
+        except Exception:
+            pass
     finally:
         del buf
         shm.close()
@@ -417,7 +602,7 @@ class OdometryLive:
         if self._jobs.full():                                  # the process is still busy with the last one
             self.dropped += 1
             return
-        self._slot ^= 1                                        # the slot the process is not reading
+        self._slot = (self._slot + 1) % SLOTS                  # a slot the process is not reading
         self._buf[self._slot] = frame
         try:
             self._jobs.put_nowait((self._slot, cue, t, wheel, speed))
@@ -451,6 +636,7 @@ class OdometryLive:
             return
         if self._proc is None:
             return
+        alive = self._proc.is_alive()
         try:
             if save_to is not None:
                 self._ctrl.put(("save", str(save_to)))
@@ -460,6 +646,12 @@ class OdometryLive:
         self._proc.join(timeout=10)
         if self._proc.is_alive():
             self._proc.terminate()
+        if save_to is not None and not (Path(save_to) / "odometry_raw.csv").exists():
+            import shutil                                   # the process had stopped: its last autosave
+            for f in ("odometry_raw.csv", "odometry_laps.csv", "odometry_laps_by_map_index.csv"):
+                if (AUTOSAVE_DIR / f).exists():
+                    shutil.copy2(AUTOSAVE_DIR / f, Path(save_to) / f)
+            print(f"odometry: saved from the autosave (the process was {'running' if alive else 'stopped'})")
         self._shm.close()
         self._shm.unlink()
 
@@ -468,6 +660,8 @@ class OdometryLive:
             r = dict(self._reading)
         r["dropped"] = self.dropped
         r["ready"] = self.ready
+        r["alive"] = self.backend == "thread" or self._proc is None or self._proc.is_alive()
+        r["error"] = getattr(self, "error", None)
         return r
 
     def map_jpeg(self):
@@ -488,10 +682,10 @@ class OdometryLive:
         from multiprocessing import shared_memory
         ctx = mp.get_context("spawn")
         self._shape = tuple(shape)
-        self._shm = shared_memory.SharedMemory(create=True, size=2 * int(np.prod(shape)))
-        self._buf = np.ndarray((2,) + self._shape, np.uint8, buffer=self._shm.buf)
+        self._shm = shared_memory.SharedMemory(create=True, size=SLOTS * int(np.prod(shape)))
+        self._buf = np.ndarray((SLOTS,) + self._shape, np.uint8, buffer=self._shm.buf)
         self._slot = 0
-        self._jobs = ctx.Queue(maxsize=1)
+        self._jobs = ctx.Queue(maxsize=SLOTS - 2)
         self._ctrl = ctx.Queue()
         self._out = ctx.Queue()
         self._want = ctx.Value("i", 1 if getattr(self, "_want_map", False) else 0)
@@ -512,6 +706,8 @@ class OdometryLive:
             with self._lock:
                 if kind == "ready":
                     self.ready = True
+                elif kind == "error":
+                    self.error = data
                 elif kind == "reading":
                     self._reading = data
                 elif kind == "map":

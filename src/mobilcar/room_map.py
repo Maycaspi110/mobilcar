@@ -350,6 +350,21 @@ class RoomMap(Demo18Map):
     # forward part of the step in the frame's first pose and d the turn: sideways X tan(d/2), arc length
     # X d / sin d (d = 0: a straight step; reverse: X < 0, the same formulas).
     arc_motion = False
+    # 2026-12-30 (odometry-vo, off by default): close the learned lap only on a return whose view is turned at most
+    # this much from the keyframe's (rad). A view turned 28 deg (run 15:09) is not the same place: the lap came out
+    # 2.65 m against ~2.39. Rejected returns keep the lap learning; a closer view closes it.
+    close_max_img_turn = None
+    closures_rejected = 0
+    # 2026-12-30 (odometry-vo, off by default): landmark fixes fused by their uncertainty (a Kalman filter per axis
+    # in the lap's frame: along the track, sideways, heading) instead of fixed weights; a fix beyond GATE_SIGMA of
+    # the expected error is rejected. The odometry's error grows with the distance since the last fix (measured:
+    # ~7 % of the distance, ~11 deg a metre); a landmark's view pins the heading well, the side fairly, the
+    # position along the track poorly (a view looks alike over ~20-30 cm).
+    fix_filter = False
+    FIX_SIGMA_ALONG_M, FIX_SIGMA_LAT_M, FIX_SIGMA_YAW_RAD = 0.10, 0.04, math.radians(3.0)
+    ODO_DRIFT_PER_M, ODO_YAW_PER_M = 0.07, math.radians(11.0)
+    GATE_SIGMA = 3.0
+    fixes_rejected = 0
     KEYFRAME_STEP_M = 0.35
     MAX_KEYFRAMES = 24
     MIN_LAP_DIST_M = 1.8
@@ -636,6 +651,10 @@ class RoomMap(Demo18Map):
     def _try_close_keyframe(self, kf: dict, est_pose: np.ndarray, est_dist: float,
                             est_obs: int, img_turn: float, t_best: float) -> None:
         """Close the lap cleanly at the visual peak (zero overshoot past the start)."""
+        if self.close_max_img_turn is not None and abs(img_turn) > self.close_max_img_turn:
+            self.closures_rejected += 1
+            self.finish_status = f"return view turned {math.degrees(img_turn):.0f} deg: waiting for a closer view"
+            return
         lap_off = self.off_board_s - kf["off_board_s"]
         turns = (est_pose[2] - kf["pose"][2]) / (2 * math.pi)
         if lap_off >= self.MAX_OFF_BOARD_S:
@@ -951,6 +970,34 @@ class RoomMap(Demo18Map):
         ahead = line[(idx + np.arange(21)) % len(line)]
         return (ahead - self.pose[:2]) @ rotation(self.pose[2])
 
+    def _filtered_fix(self, lm: dict, dyaw: float, inliers: int, gate: float | None = None) -> bool:
+        """fix_filter: fuse one landmark fix by uncertainty (Kalman gain per axis in the landmark's frame).
+        Returns False (pose untouched) if the fix is beyond GATE_SIGMA of the expected error."""
+        if not hasattr(self, "_fix_var"):
+            self._fix_var = np.array([0.05 ** 2, 0.03 ** 2, math.radians(5) ** 2])
+            self._fix_dist = self.distance
+        moved = max(0.0, self.distance - self._fix_dist)
+        self._fix_dist = self.distance
+        var = self._fix_var + np.array([(self.ODO_DRIFT_PER_M * moved) ** 2, (self.ODO_DRIFT_PER_M * moved) ** 2,
+                                        (self.ODO_YAW_PER_M * moved) ** 2])
+        # more inliers, a surer view: the measurement noise shrinks with sqrt(inliers / 40)
+        q = math.sqrt(40.0 / max(inliers, 10))
+        meas = np.array([self.FIX_SIGMA_ALONG_M, self.FIX_SIGMA_LAT_M, self.FIX_SIGMA_YAW_RAD]) ** 2 * q * q
+        hy = lm["pose"][2]
+        t_hat = np.array([math.cos(hy), math.sin(hy)])
+        n_hat = np.array([-t_hat[1], t_hat[0]])
+        diff = lm["pose"][:2] - self.pose[:2]
+        innov = np.array([float(diff @ t_hat), float(diff @ n_hat), float(dyaw)])
+        if np.any(np.abs(innov) > (gate or self.GATE_SIGMA) * np.sqrt(var + meas)):
+            self.fixes_rejected += 1
+            self._fix_var = var                    # the uncertainty keeps growing
+            return False
+        gain = var / (var + meas)
+        self.pose[:2] += gain[0] * innov[0] * t_hat + gain[1] * innov[1] * n_hat
+        self.pose[2] += gain[2] * innov[2]
+        self._fix_var = (1.0 - gain) * var
+        return True
+
     def _track_update(self, frame, t: float, *, on_board: bool, off_lines: bool, cue) -> None:
         """Keep pose locked to the learned map via periodic visual landmarks and gentle lateral damping."""
         line = self.centerline
@@ -987,12 +1034,18 @@ class RoomMap(Demo18Map):
                             continue
                     if best_lm is None or inl > best_lm[0]:
                         best_lm = (inl, lm, dyaw)
+                accepted = True
                 if best_lm is not None:
                     inl, lm, dyaw = best_lm
-                    if recovering:
+                    if recovering and self.fix_filter:
+                        # lost: the same fusion, a wider gate (a big correction only after a long way without fixes)
+                        accepted = self._filtered_fix(lm, dyaw, inl, gate=2.0 * self.GATE_SIGMA)
+                    elif recovering:
                         w = 0.85
                         self.pose[2] += w * dyaw
                         self.pose[:2] = (1.0 - w) * self.pose[:2] + w * lm["pose"][:2]
+                    elif self.fix_filter:
+                        accepted = self._filtered_fix(lm, dyaw, inl)
                     else:
                         # Yaw from distant room walls is parallax-free; along-track XY triggers over
                         # +-15 cm on straights, so apply strong yaw + moderate lateral + gentle along-track.
@@ -1006,6 +1059,7 @@ class RoomMap(Demo18Map):
                         n_hat = np.array([-t_hat[1], t_hat[0]])
                         self.pose[:2] += (w_along * float(np.dot(diff, t_hat))) * t_hat
                         self.pose[:2] += (w_lat * float(np.dot(diff, n_hat))) * n_hat
+                if best_lm is not None and accepted:
                     # Keep index synced to the updated pose
                     hit_after = self._best_track_match()
                     if hit_after is not None:

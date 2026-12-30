@@ -138,16 +138,24 @@ PAGE = """<!DOCTYPE html>
  .chip.wait{box-shadow:0 0 14px rgba(245,165,36,.35)}
  main.novideo{grid-template-columns:minmax(0,1fr) 380px;max-width:1500px;margin:0 auto}
  main.novideo #mapImg{max-height:80vh}
- .dash{display:grid;grid-template-columns:minmax(150px,1.15fr) minmax(120px,.9fr) minmax(170px,1.2fr);gap:12px;
-  align-items:center;margin-top:12px}
+ #mapCard{min-width:0;overflow:hidden}
+ .dash{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:center;margin-top:12px;
+  min-width:0}
  .gauge{text-align:center} .gauge svg{width:100%;max-width:230px;display:block;margin:0 auto}
  .gl{color:var(--faint);font-size:11px;letter-spacing:.4px;text-transform:uppercase;margin-top:2px}
- .read{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:13px;font-variant-numeric:tabular-nums}
- .read span{color:var(--faint)} .read b{text-align:right;font-weight:600;color:#e6f1ff}
+ .read{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;font-size:13px;font-variant-numeric:tabular-nums;
+  min-width:0;grid-column:1/-1}
+ .read span{color:var(--faint);white-space:nowrap} .read b{text-align:right;font-weight:600;color:#e6f1ff;overflow-wrap:anywhere}
  .read b.na{color:#64748b;font-weight:400} .read em{font-style:normal;font-size:10px;color:#7dd3fc;margin-left:4px}
  .cbar{height:6px;border-radius:4px;background:rgba(56,189,248,.12);overflow:hidden;margin-top:3px}
  .cbar i{display:block;height:100%;background:linear-gradient(90deg,#38bdf8,#a78bfa);width:0}
- @media (max-width:700px){.dash{grid-template-columns:1fr 1fr}.read{grid-column:1/3}}
+ @media (max-width:700px){.dash{grid-template-columns:1fr 1fr}}
+ .laps{grid-column:1/-1;margin-top:4px;overflow-x:auto;min-width:0} .laps h3{font-size:12px;color:var(--faint);letter-spacing:.4px;
+  text-transform:uppercase;margin:6px 0 4px;font-weight:600} .laps h3 b{color:#7dd3fc;font-size:15px;margin-left:6px}
+ .lapT{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+ .lapT th,.lapT td{padding:4px 4px;white-space:nowrap;text-align:right;border-bottom:1px solid rgba(96,165,250,.12)}
+ .lapT th{color:var(--faint);font-weight:600;white-space:normal;vertical-align:bottom} .lapT td:first-child,.lapT th:first-child{text-align:left}
+ .lapT td.bad{color:#f5a524}
  ::-webkit-scrollbar{width:8px} ::-webkit-scrollbar-thumb{background:rgba(56,189,248,.3);border-radius:8px}
 </style></head><body>
 <canvas id="bg"></canvas>
@@ -197,19 +205,29 @@ PAGE = """<!DOCTYPE html>
      <text id="hdgNum" x="70" y="88" text-anchor="middle" font-size="18" font-weight="700" fill="#e6f1ff">0&#176;</text>
     </svg><div class="gl">Heading &middot; from the start</div></div>
     <div class="read">
-     <span>Turn rate</span><b id="r_rate">-</b>
-     <span>&Delta;&theta; per frame</span><b id="r_dth">-</b>
-     <span>Turned in all</span><b id="r_yaw">-</b>
-     <span>Steering</span><b id="r_steer">-</b>
+     <span>Heading</span><b id="r_head">-</b>
+     <span>Angular velocity</span><b id="r_rate">-</b>
+     <span>Frame rotation</span><b id="r_dth">-</b>
+     <span>Accumulated rotation</span><b id="r_yaw">-</b>
+     <span>Lap rotation</span><b id="r_laprot">-</b>
+     <span>Lap error</span><b id="r_laperr">-</b>
+     <span>Steering angle</span><b id="r_steer">-</b>
      <span>Turn radius</span><b id="r_radius">-</b>
      <span>Distance</span><b id="r_dist">-</b>
      <span>Position</span><b id="r_pos">-</b>
      <span>Map</span><b id="r_phase">-</b>
      <span>Raw drift</span><b id="r_gap">-</b>
      <span>Stopped for</span><b id="r_stop">-</b>
+     <span>Map driver</span><b id="r_shadow">-</b>
      <span>Confidence</span><b id="r_conf">-</b>
      <span></span><div class="cbar"><i id="r_cbar"></i></div>
-    </div></div></div></section>
+    </div>
+    <div class="laps"><h3>Laps on the learned map<b id="lapN">0</b></h3>
+     <table class="lapT"><thead><tr><th>Lap</th><th>Time s</th><th>Length cm</th><th>Raw turn</th><th>True</th>
+      <th>Error</th><th>Error %</th><th>Closure cm</th></tr></thead><tbody id="lapRows"><tr><td colspan="8"
+      style="text-align:left;color:#64748b">a lap ends when the camera sees the start view again</td></tr></tbody></table>
+     <div class="hint">True = 360&#176; x laps + the rotation between the start view and the return view, measured
+      in the image (SIFT + RANSAC). The raw turn is never corrected by the map.</div></div></div></div></section>
  <aside class="side">
   <section class="panel"><div class="ph"><h2>Traffic light</h2><span class="sub" id="lightMode">manual</span></div><div class="pb">
    <div class="tl"><div class="housing"><div class="lamp red" id="l_red"></div><div class="lamp yellow" id="l_yellow"></div>
@@ -328,9 +346,15 @@ function dash(r){
   $('spdNum').setAttribute('fill', ok ? '#e6f1ff' : '#64748b');
   $('hdgArrow').setAttribute('transform', 'rotate('+(-r.heading_deg)+' 70 70)');
   $('hdgNum').innerHTML = (r.heading_deg > 0.5 ? '' : '') + Math.round(r.heading_deg) + '&#176;';
+  const sg = v => (v > 0 ? '+' : (v < 0 ? '\u2212' : '')) + Math.abs(v);
+  put('r_head', Math.round(r.heading_deg) + ' &#176; from the start');
   put('r_rate', r.rate_deg_s === null ? null : r.rate_deg_s.toFixed(0) + ' &#176;/s' + (Math.abs(r.rate_deg_s) >= 1 ? (r.rate_deg_s > 0 ? ' left' : ' right') : ''));
   put('r_dth', r.dtheta_deg.toFixed(2) + ' &#176;');
-  put('r_yaw', r.yaw_deg.toFixed(0) + ' &#176;');
+  put('r_yaw', (r.yaw_deg >= 0 ? '+' : '') + r.yaw_deg.toFixed(0) + ' &#176; (' + (r.yaw_deg / 360).toFixed(2) + ' turns)');
+  put('r_laprot', r.lap_rotation_deg === null ? null : (r.lap_rotation_deg >= 0 ? '+' : '') + r.lap_rotation_deg.toFixed(0) + ' &#176;'
+      + (r.hand_moved ? ' &middot; moved by hand' : ''));
+  put('r_laperr', r.lap_err_mean_deg === null ? null : 'mean ' + r.lap_err_mean_deg.toFixed(1) + ' &#176; (' + (r.lap_err_mean_deg / 3.6).toFixed(2)
+      + ' %), max ' + r.lap_err_max_deg.toFixed(1) + ' &#176; &middot; ' + r.laps_counted + ' laps');
   put('r_steer', r.steer_deg === null ? null : Math.abs(r.steer_deg).toFixed(0) + ' &#176; ' + (r.steer_deg >= 0 ? 'right' : 'left'), true);
   put('r_radius', r.radius_cm === null ? (ok && r.motion === 'forward' ? 'straight' : null) : r.radius_cm.toFixed(0) + ' cm');
   put('r_dist', r.dist_cm.toFixed(0) + ' cm');
@@ -342,6 +366,16 @@ function dash(r){
   put('r_pos', (r.x*100).toFixed(0) + ', ' + (r.y*100).toFixed(0) + ' cm');
   put('r_conf', Math.round(r.conf*100) + ' %' + (r.dropped ? ' &middot; ' + r.dropped + ' skipped' : ''));
   $('r_cbar').style.width = Math.round(r.conf*100) + '%';
+  put('r_shadow', !r.shadow_mode ? null : (r.shadow_mode === 'map'
+      ? 'wheel ' + r.shadow_wheel.toFixed(0) + ', speed ' + r.shadow_speed.toFixed(1) + ' (drive: ' + r.drive_wheel.toFixed(0) + ', ' + r.drive_speed.toFixed(1) + ')<em>shadow</em>'
+      : (r.shadow_mode === 'lines' ? 'lines only' : 'would stop') + ' &middot; ' + r.shadow_reason + '<em>shadow</em>'));
+  const L = r.laps_table || [];
+  $('lapN').textContent = r.lap_count || 0;
+  if(L.length) $('lapRows').innerHTML = L.slice().reverse().map(x => '<tr' + (x.note ? ' title="' + x.note + ': left out of the mean"' : '')
+      + '><td>' + x.lap + (x.note ? ' <span style="color:#f5a524">hand</span>' : '') + '</td><td>' + x.time_s.toFixed(1) + '</td><td>'
+      + x.length_cm.toFixed(0) + '</td><td>' + x.turn_deg.toFixed(1) + '&#176;</td><td>' + x.true_deg.toFixed(1) + '&#176;</td><td class="'
+      + (Math.abs(x.err_deg) > 18 ? 'bad' : '') + '">' + (x.err_deg >= 0 ? '+' : '') + x.err_deg.toFixed(1) + '&#176;</td><td>'
+      + (x.err_pct >= 0 ? '+' : '') + x.err_pct.toFixed(2) + '</td><td>' + x.closure_cm.toFixed(0) + '</td></tr>').join('');
 }
 async function odoPoll(){
  try{

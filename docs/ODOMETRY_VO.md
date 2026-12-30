@@ -215,6 +215,111 @@ speed; the command percent is not a speed.
 start, turn rate, the frame's turn, total turn, steering (estimated from the turn and speed, wheelbase 4.4 cm),
 turn radius, distance, position, map state (learning / lap, fixes), raw drift, the stop reason, confidence.
 
+## The angle per lap, and how it is reported (version 3, 2026-12-30 night)
+Every number here is from the existing recordings, replayed with every camera frame through the same code as the
+app (`OdometryCore`). Nothing is forced to 360°, and nothing is tuned to a length.
+
+![accumulated rotation against the camera's returns](img/odometry_lap_angle.png)
+
+**Where a lap ends: the cause of the errors the app showed.** The app ended a lap where the localized car passed
+index 0 of the learned lap. A landmark fix moves the car a few cm along the lap, so the end point moves too: one
+lap ends a bit late, the next a bit early. The raw turn was right; the lap boundary was not. The errors alternate in
+sign, which is the mark of a boundary error. A lap now ends at the camera's **visual return to the start view**
+(SIFT + RANSAC against the view taken at the first start crossing, the method of `tools/odometry_laps.py`). The true
+turn of that lap is 360° x laps + the view's rotation at the return minus at the previous return (measured in the
+image). So the lap-end error drops out, and the error left is the angle measurement's own.
+
+| run | how the lap ends | error per lap (raw − true) | mean abs | max abs |
+|---|---|---|---|---|
+| 15:56 live (what the app showed) | map index | +11.1, +14.0, +1.8, +19.8, −14.8° | 12.3° | 19.8° |
+| 15:56 replay | map index | +17.7, −5.9, +16.3, −10.7, +14.1, −10.0° | 12.5° | 17.7° |
+| 15:56 replay | **visual return** | −1.3, +1.4, +0.2, −1.0, +0.4, +0.3° | **0.8° (0.21 %)** | **1.4°** |
+| 15:09 replay | map index | +3.3, +10.1, −10.4, +39.4, −29.5, +9.8, −4.8° | 15.3° | 39.4° |
+| 15:09 replay | visual return, no checks | +9.4, +9.9, +6.4, +9.1, +8.0, +4.8, +4.5° (laps 6-7: 230 and 308 cm) | 7.4° | 9.9° |
+| 15:09 replay | **visual return + checks** | +9.4, +9.9, +6.4, +9.1, +8.0, +8.8, +0.5° | **7.4° (2.07 %)** | **9.9°** |
+
+The two checks on a return, both physical: (1) **the same direction.** The view must be rotated at most 20° from
+the start view. The SIFT match still finds the start view after the car has turned up to ~95° (seen on 12:49), and
+in 15:09 a false return at a view rotated 87° split laps 6-7 into 230 + 308 cm. (2) **A lap's length.** At least 60 %
+of the learned lap was driven (it was 1 m).
+The lap-end error is the difference between the two ways: up to ±17° (15:56) and ±30° (15:09) a lap. The
+measurement error: 0.8° a lap (15:56) and a steady +7.4° (15:09).
+
+**Moved by hand.** When the drive commands a stop and the camera still turns more than 20° (counted from 0.5 s after
+the command, past the car's coast-down), the lap is marked "moved by hand". It is shown in the table, but left out of
+the mean. The coast-down measured on the recordings: up to 15-16° in the first 0.5 s after the stop command, then
+0.0-0.4° over stops of 2.3-24 s. Only the real pickup in 15:56 (18-26 s, −123°) is above the threshold, and it
+happened before the reference view, so in no lap.
+
+**The angle measurement, checked on 15:09 and 15:56 (the laps' frames).**
+| check | result |
+|---|---|
+| frames the odometry got: the drive's 47 % → every frame | +21..+34° → +6.8..+8.1° a lap (15:09, version 2) |
+| failed heading measurements inside the laps (the turn then comes from the last rate, then from the command model) | 4 of 2206 frames, −3.6° in all (15:09); 0 of 2424 (15:56) |
+| the cap on one frame's turn (> 17°) | only outside the laps (17.9 s in learning, the pickup in 15:56) |
+| repeated frames (same image twice) | 2.3 % / 11.4 %: the repeated frame measures 0, the next one the whole turn |
+| standing still (people in the room) | 0.0-0.4° over stops of 2.3-24 s |
+| left half against right half of the image | 0.16° a frame median (12:49) |
+| ±180° | the raw angle is the sum of the frames' turns, never wrapped; only the dial wraps |
+| map fixes | never change the raw angle (they move the map's pose only; tested) |
+
+So in 15:09 the camera sees 2.1 % less rotation than there is, lap after lap (true/raw 1.018-1.029; laps 1-6). In
+15:56 the ratio is 1.000 ± 0.003. One camera and one code, with two different scales: something physical changed between the runs.
+The camera's tilt on its mount is the likely cause, but this is not checked yet. A scale learned from the earlier laps and tested on the next
+lap would give 15:09 2.4° (from 7.4°) but 15:56 1.0° (from 0.8°). Not adopted: it is not better on both runs,
+and it would be a correction learned from the reference itself.
+
+**Against the goals.** Under 18° every lap: met on both runs (max 9.9°). Mean under 7.2° (2 %): met on 15:56
+(0.8°), not quite on 15:09 (7.4°). Mean under 3.6° (1 %): 15:56 only. The other recordings give no visual lap:
+09:44 and 12:49 are too short for a lap after the reference, 09:49 and 10:01 are not lap driving, and 14:46 is
+the run where the driving was broken. Taking the reference at the moment the lap is learned (one lap more on short
+runs) was tried: it weakened the reference (40-67 inliers instead of 44-138) and lost every lap of 15:56. Not used.
+
+**The limits of the reference.** (1) The visual return uses the same camera and the same room, but not the frame
+chain of the odometry: an error that builds up frame by frame shows in full, and an error of the lens model enters
+only through the ≤ 20° view rotation (2 % of 20° = 0.4°). (2) It needs ≥ 40 inliers, and the first lap after
+learning has no reference yet. (3) The return's place along the track is the inlier peak, not an exact point. The
+angle does not depend on it (only the view's direction counts), but the lap length and time do: their spread
+(250-282 cm in 15:09) is the place error, not the odometry's. (4) The phone video (only run 12:49, 30 s) gives the
+direction of travel from the stickers, ±6° over short windows; it scores the position and the speed better than the
+angle.
+
+**The landmark fixes (the 27 cm jump).** The 27 cm jump is not a landmark fix: it is the re-alignment at the moment
+the learning lap closes (t = 15.19 s in 12:49). The landmark fixes themselves are small: median 1.6 cm, max 8.5 cm
+(12:49); median 1.2 cm, max 6.8 cm (15:09, 329 fixes). They are now weighed like a Kalman update
+(`RoomMap.fix_filter`, on in the app). Each axis of the pose (along the lap, across, heading) carries its own
+uncertainty, which grows with the distance driven since the last fix. A view's measurement carries its own, which
+shrinks with the inliers. A fix more than 3 σ away is refused. Run 12:49 against the phone:
+| | Haim's fixed weights | the filter |
+|---|---|---|
+| position error, median / p90 / end | 8.1 / 18.1 / 12.4 cm | 7.4 / 17.9 / 11.3 cm |
+| drift over 1 m, p90 | 24.5 % | 19.5 % |
+| drift over 2 m, median / p90 | 5.51 / 11.62 % | 5.17 / 8.74 % |
+| final drift | 1.96 % | 1.79 % |
+| fixes refused | - | 9 |
+The raw odometry on the same run: 1 m 7.88 / 12.62 %, 2 m 5.73 / 11.76 %, final 5.58 %.
+
+**The learned lap's length** (230-271 cm). Two causes, both measured: (a) when the odometry got only the drive's
+frames, 13.7 % of the distance fell in the gaps (2.30 against 2.65 m in 15:09); (b) the learning lap closes at one
+keyframe, whose place along the track is uncertain (12:49: 2.71 m, against ~2.44-2.48). The median over all of the
+lap's keyframes gives 2.45 m in 12:49. Not forced to any length.
+
+**Driving by the map, in shadow** (`src/mobilcar/map_follow.py`, `tools/map_shadow_eval.py`). A Pure Pursuit on
+the learned lap (look-ahead 12 cm + 0.3 s x speed). Its curvature becomes a wheel value through the car's measured
+turning circles. The speed comes from the curvature ahead. When the map's confidence is low (fix > 2 s old, > 6 cm
+off the lap, heading > 26° off), it falls back to the lines, and else it stops. It only computes and logs. The car
+still drives by the lines, and the safety events come first. Run 15:09: on the map 87 % of the time, its wheel follows
+the drive's at r = 0.74 (0.78 when 0.12 s ahead), the same side 86 %, mean difference 14. Run 12:49 (the 2.71 m lap): r
+= 0.36. It is not connected to the steering. A controlled test on the car comes before that.
+
+**In the app.** Heading (from the start, the dial). Angular velocity (°/s). Frame rotation (° between two frames).
+Accumulated rotation (signed, from the start, also in turns). Lap rotation (in the current lap). Lap error (mean
+and max, ° and %, over the laps driven). Steering angle (estimated). The laps table: Lap, Time, Length, Raw turn,
+True (camera), Error °, Error %, Closure. A lap moved by hand is marked "hand". The values wrap inside the card
+instead of running under the panels next to it (checked in a browser at 1500 px). The odometry process saves
+its files every 10 s to `outputs/odometry/live_last`. If it stops, the run folder gets the last saved copy, and the app shows the
+error (run 15:56 had saved nothing).
+
 ## How to run
 ```
 .venv\Scripts\python tools\odometry_gt.py PHONE.mp4                              # ground truth (scoring only)
@@ -222,6 +327,7 @@ turn radius, distance, position, map state (learning / lap, fixes), raw drift, t
 .venv\Scripts\python tools\odometry_eval.py compare outputs\odometry\eval\odo_RUN_improved.csv outputs\odometry\gt\gt_PHONE.csv --label improved
 .venv\Scripts\python tools\odometry_laps.py outputs\RUN ODO_A.csv ODO_B.csv       # check with the car's camera only
 .venv\Scripts\python tools\odometry_audit.py outputs\RUN                          # frames, times, repeats, standstill
+.venv\Scripts\python tools\map_shadow_eval.py outputs\RUN                         # the app's odometry on a run: laps, shadow driver
 ```
 Tests: `tests/test_odometry_vo.py`, `tests/test_odometry_audit.py`, `simulator/app/tests/test_recorder.py`.
 
