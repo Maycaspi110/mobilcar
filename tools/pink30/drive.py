@@ -885,6 +885,10 @@ def main() -> None:
         odometry=args.config if odometry else None,
     )
 
+    # 2026-12-30: the drive on the laptop's fast cores, the odometry process on the slow ones (run 17:16 lost the
+    # lane at 8.5 commands/s; on its replay the step is 44 -> 28 ms with the odometry on, 34 -> 26 ms without it)
+    from tools.odometry_live import pin_drive
+    pin_drive()
     orig_factory = asg_engine.make_pipeline
     run_folder = None
     try:

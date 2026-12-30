@@ -320,6 +320,32 @@ instead of running under the panels next to it (checked in a browser at 1500 px)
 its files every 10 s to `outputs/odometry/live_last`. If it stops, the run folder gets the last saved copy, and the app shows the
 error (run 15:56 had saved nothing).
 
+## Run 17:16: why the driving broke, and the fix (2026-12-30)
+The drive code and its configs are the same as in run 15:09 (git diff 540f5f3..HEAD: no change in `config/`,
+`tools/pink30/`, `pipeline.py`, `asg_engine.py`, `go.py`). The lighting was the same (image brightness 136-163).
+What changed was the drive loop's rate:
+| run | commands/s, first 12 s | frame -> command p50 / p95 | LOST |
+|---|---|---|---|
+| 15:09 | 12.8 | 90 / 139 ms | 0 % |
+| 15:56 | 10.7 | 103 / 158 ms | 6.9 % |
+| 16:45 (replays running beside it) | 8.4 | 126 / 196 ms | 66.8 % |
+| 17:16 | 8.5 | 127 / 182 ms | 46.6 % |
+At 8.5 commands/s the car went into the S bend on the left side of the board late, crossed the dashed line (the
+phone video, 9.2 s), and the lane was lost. A HOLD at full right then took it off the board (11.2-13 s). On a replay of
+the same frames with no load the detection does the same, so the frames themselves were the problem: the car was
+already out of place. On a replay of 17:16 (the drive step alone, as `go.py city` runs it):
+| | step p50 / p95 |
+|---|---|
+| no odometry | 34 / 43 ms |
+| odometry process beside it | 44 / 56 ms |
+| one unrelated busy core | 40 / 49 ms (no odometry) |
+| drive on the fast cores, odometry on the slow ones | **28 / 33 ms** (odometry on), 26 / 29 ms (off) |
+| object detection off (for scale) | 26 ms against 33 ms with it |
+This laptop's CPU is hybrid: logical CPUs 0-7 are the fast cores, 8-23 the slow ones. The drive now pins itself to the fast cores
+(`pin_drive`), and the odometry process to the slow ones (`core_split`). Going round an object (back up, pass) is
+off in `go.py city` (`--go-around` turns it on). The car stops before an object and waits, and the stops, traffic
+light and app events are as they were.
+
 ## How to run
 ```
 .venv\Scripts\python tools\odometry_gt.py PHONE.mp4                              # ground truth (scoring only)

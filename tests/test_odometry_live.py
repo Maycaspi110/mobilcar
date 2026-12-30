@@ -258,3 +258,17 @@ def test_save_makes_its_folder(tmp_path):
     core.step(RES, FRAME, 0.0, 50.0, 20.0)
     core.save(tmp_path / "a" / "b")
     assert (tmp_path / "a" / "b" / "odometry_laps.csv").exists()
+
+
+def test_the_drive_and_the_odometry_get_separate_cores():
+    import os
+
+    from tools.odometry_live import core_split
+
+    split = core_split()
+    n = os.cpu_count() or 1
+    if n < 8:
+        assert split is None
+        return
+    drive, odo = split
+    assert drive and odo and not set(drive) & set(odo) and sorted(drive + odo) == list(range(n))

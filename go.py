@@ -421,6 +421,8 @@ def main() -> None:
     ap.add_argument("--hold-wifi", action="store_true",
                     help="while it runs: university Wi-Fi does not connect by itself, and a dropped car Wi-Fi "
                          "is joined again")
+    ap.add_argument("--go-around", action="store_true",
+                    help="city: also go round an object (back up, pass it). Off by default: the car stops before it")
     a = ap.parse_args()
     a.city = a.what == "city"
     a.obstacles = a.city or a.what == "obstacles"
@@ -511,8 +513,8 @@ def main() -> None:
                 race[race.index("--label") + 1] += " - ANY BOARD"
             if a.obstacles:
                 race += ["--obstacles"]               # objects on the road: slow down, stop before it
-                if a.city:
-                    race += ["--go-around"]           # ... and go round it (city: the full final project)
+                if a.city and a.go_around:        # 30-12: off by default (May: lane following first); stop stays
+                    race += ["--go-around"]           # ... and go round it
             if a.city:
                 race += ["--city"]
                 race[race.index("--label") + 1] = "CITY - " + race[race.index("--label") + 1]

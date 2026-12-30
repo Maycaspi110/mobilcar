@@ -68,6 +68,36 @@ def make_drive(cfg, variant: str = "arc", loop: bool = True):
     return drive
 
 
+def core_split():
+    """(drive CPUs, odometry CPUs), or None. Run 17:16 (2026-12-30): with the odometry beside it the drive's step
+    went 34 -> 44 ms on a replay, and even one busy core costs it 16 %: on this laptop's hybrid CPU (Ryzen AI 9
+    HX 370) logical CPUs 0-7 are the 4 fast cores, 8-23 the slower ones (a fixed loop: 25-28 against 32-45 ms).
+    So the odometry runs on the slow cores only and the drive on the fast ones. Elsewhere: the halves."""
+    import os
+    n = os.cpu_count() or 1
+    if n < 8:
+        return None
+    try:
+        import platform
+        name = platform.processor() + " " + os.environ.get("PROCESSOR_IDENTIFIER", "")
+    except Exception:
+        name = ""
+    fast = 8 if (n == 24 and ("HX 370" in name or "AuthenticAMD" in name and "Family 26" in name)) else n // 2
+    return list(range(fast)), list(range(fast, n))
+
+
+def pin_drive() -> None:
+    """The drive process (and its threads) on the fast cores, away from the odometry process."""
+    split = core_split()
+    if split is None:
+        return
+    try:
+        import psutil
+        psutil.Process().cpu_affinity(split[0])
+    except Exception as exc:
+        print(f"pin_drive: {exc!r}")
+
+
 def lane_cue(res):
     """The few things RoomMap reads from the lane result (sent to the odometry process instead of `res`)."""
     cmd = getattr(res, "command", None)
@@ -475,6 +505,9 @@ def _child(cfg, variant, shm_name, shape, jobs, ctrl, out, want_map):
         import psutil
         p = psutil.Process()
         p.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if hasattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS") else 10)
+        split = core_split()
+        if split is not None:
+            p.cpu_affinity(split[1])                # the slow cores only: the drive keeps the fast ones to itself
     except Exception:
         pass
     cv2.setNumThreads(2)
