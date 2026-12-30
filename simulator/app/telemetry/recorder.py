@@ -28,8 +28,11 @@ DEBUG_HEADER = ["time", "frame", "ms_detect", "ms_filter", "ms_control", "ms_tot
 class RaceRecorder:
     def __init__(self, out_dir: Path | str, fps: float, frame_size: tuple[int, int],
                  original_src: Path | str | None = None, write_overlay: bool = True,
-                 debug_extra: tuple[str, ...] = ()):
-        """`debug_extra`: more debug.csv columns after DEBUG_HEADER (e.g. the BEV ones)."""
+                 debug_extra: tuple[str, ...] = (), signed_speed: bool = False):
+        """`debug_extra`: more debug.csv columns after DEBUG_HEADER (e.g. the BEV ones).
+        `signed_speed`: keep a negative speed (reverse, manual driving of the real car) in telemetry.csv instead of
+        clipping it to 0 (30-12: reverse was saved as 0, so a recording could not tell reversing from standing)."""
+        self.signed_speed = bool(signed_speed)
         self.dir = Path(out_dir)
         self.debug_header = DEBUG_HEADER + [k for k in debug_extra if k not in DEBUG_HEADER]
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -71,7 +74,7 @@ class RaceRecorder:
         if self._ovl is not None:
             self._ovl.write(self._fit(overlay))
         wheel = float(np.clip(wheel, 0.0, 100.0))
-        speed = float(np.clip(speed, 0.0, 100.0))
+        speed = float(np.clip(speed, -100.0 if self.signed_speed else 0.0, 100.0))
         self._tel.writerow([f"{rel:.3f}", frame_idx, f"{wheel:.1f}", f"{speed:.1f}"])
         d = debug or {}
         self._dbg.writerow([f"{rel:.3f}", frame_idx] + [_fmt(d.get(k)) for k in self.debug_header[2:]])

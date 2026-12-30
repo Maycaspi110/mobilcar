@@ -46,6 +46,13 @@ def test_telemetry_contract(tmp_path):
         assert 0.0 <= float(s) <= 100.0                          # forward only (clipped)
 
 
+def test_manual_reverse_keeps_its_sign(tmp_path):
+    """30-12: with reverse on (manual driving of the real car) a negative speed is saved, not clipped to 0."""
+    record(tmp_path, n=5, signed_speed=True)                    # speeds 40, 20, 0, -20, -40
+    speeds = [float(r[3]) for r in read_csv(tmp_path / "telemetry.csv")[1:]]
+    assert speeds == [40.0, 20.0, 0.0, -20.0, -40.0]
+
+
 def test_videos_have_one_frame_per_row(tmp_path):
     summary = record(tmp_path, n=7)
     for name in ("original.mp4", "overlay.mp4"):
