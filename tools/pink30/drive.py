@@ -78,8 +78,17 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         obstacles: bool = False,
         go_around: bool = False,
         city_view=None,
+        odometry: bool = False,
     ):
         self._base_pipe = base_pipe
+        # 2026-12-30 (odometry-vo): Haim's room map and the improved visual odometry, live in the city app's map
+        # card. Display only: two background threads read the camera frames; no command depends on them.
+        self.odometry = None
+        if odometry:
+            from tools.odometry_live import OdometryLive, OdometryMapView
+            self.odometry = OdometryLive(base_pipe)
+            if city_app is not None:
+                city_app.show_odometry(OdometryMapView(self.odometry, city_view))
         # final project (--obstacles): any object on the road in front of the car -> stop, back up, go around
         self.obstacle_detector = self.avoider = None
         self.obstacle_list: list = []
@@ -248,6 +257,11 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                                   av.state if av is not None else "DRIVE",
                                   (self.city_reason or (av.reason if av is not None else "")),
                                   av.plan if av is not None else None, yaw=yaw)
+
+        # 2b) Feed the display-only odometry (background threads; a busy tracker skips the frame)
+        if self.odometry is not None:
+            sp = float(res.command.speed) if self.replay_speed is None else self.replay_speed
+            self.odometry.submit(res, orig_frame, t, float(res.command.wheel), sp)
 
         # 3) Feed display-only Map 19 (runs in background thread in live mode; zero steering effect)
         if self.mapped is not None:
@@ -617,6 +631,8 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
 
     def close_and_save(self, folder: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
+        if self.odometry is not None:
+            self.odometry.close()
         if self.mapped is not None:
             if self.threaded_map:
                 self.mapped.close()
@@ -657,6 +673,7 @@ def run_offline(
     go_around: bool = False,
     city_view=None,
     city_script: list[tuple[float, str]] | None = None,
+    odometry: bool = False,
 ) -> Path:
     """Replay an existing recorded run synchronously through Demo 30.
     realtime: play it at the recording's own pace (for watching the city app without the car).
@@ -682,6 +699,7 @@ def run_offline(
         obstacles=obstacles,
         go_around=go_around,
         city_view=city_view,
+        odometry=odometry,
     )
     if city_script:
         d30.city_script = sorted(city_script)
@@ -767,11 +785,23 @@ def main() -> None:
                     help="final project: any object on the road in front of the car -> slow when it is seen, stop "
                          "before it (a short brake) and wait until it is taken away (mobilcar/avoid.py); turns "
                          "reverse on (asg_reverse_max 30) for the brake")
+    ap.add_argument("--no-odometry", action="store_true",
+                    help="with --city: no live odometry in the app's map card (Haim's map vs the improved one)")
+    ap.add_argument("--odometry", action="store_true",
+                    help="the live odometry in the app even without --city (the app opens with the odometry map only)")
     ap.add_argument("--go-around", action="store_true",
                     help="with --obstacles: after stopping, back up (the last commands backwards) and go round it")
     args = ap.parse_args()
 
     city = city_app = city_view = None
+    odometry = (args.city or args.odometry) and not args.no_odometry
+    if args.odometry and not args.city:          # the app with the odometry card only (no city rules)
+        from mobilcar.city import CityState
+        from tools.city_app import CityApp
+        city = None
+        city_app = CityApp(CityState())
+        city_app.start(args.city_port)
+        print(f"Odometry app: http://localhost:{args.city_port}")
     if args.city:
         from mobilcar.city import CityState
         from tools.city_app import CityApp
@@ -808,6 +838,7 @@ def main() -> None:
             city_view=city_view,
             city_script=[(float(a), b) for a, b in (x.split(":") for x in args.city_script.split(","))]
             if args.city_script else None,
+            odometry=odometry,
         )
         print(f"Demo 30 offline results saved to {out}")
         return
@@ -834,6 +865,7 @@ def main() -> None:
         obstacles=args.obstacles,
         go_around=args.go_around,
         city_view=city_view,
+        odometry=odometry,
     )
 
     orig_factory = asg_engine.make_pipeline

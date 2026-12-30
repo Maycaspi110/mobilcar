@@ -76,7 +76,7 @@ Tested and **not** used:
   left as calibrated.
 
 ## Results (run 12:49 against the phone, 30 s, 6.34 m, 970 deg of turning)
-| variant | distance error | turn (true 970°) | heading error per real lap (91 returns to the same board point ±1 cm) | final drift | drift over 1 m, median / p90 | drift over 2 m, median |
+| variant | distance error | turn (true 970°) | heading error per real lap (median of 91 overlapping windows, see note) | final drift | drift over 1 m, median / p90 | drift over 2 m, median |
 |---|---|---|---|---|---|---|
 | baseline (original) | −9.2 % | 1024° | +13.4° | 6.7 % | 9.8 / 15.9 % | 8.2 % |
 | + measured camera position | −9.2 % | 1024° | +13.4° | 6.7 % | 9.9 / 15.9 % | 8.2 % |
@@ -84,6 +84,12 @@ Tested and **not** used:
 | + one fisheye lens | −0.9 % | 998° | +4.1° | 5.8 % | 7.4 / 12.4 % | 6.0 % |
 | **improved** (+ camera only) | **−0.8 %** | **998°** | **+4.1°** | **5.7 %** | **7.4 / 12.4 %** | **6.0 %** |
 | (epipolar, not used) | −1.2 % | 948° | −10.6° | 3.6 % | 8.8 / 15.5 % | 9.4 % |
+
+**Note on the "91".** The phone video holds 6.34 m and 970° of turning: about 2.6 laps of 2.475 m. The 91 are
+start points (every few frames) whose car comes back to the same board point (±1 cm) after one lap; the windows
+overlap, so they are **not 91 laps** and not independent: in 30 s there are only about 1.6 independent laps
+(2.6 laps minus the one lap each window spans). The median over them is a smoothing of the same ~2.6 laps.
+The worst window (25°) is above the 18° goal; the goal is met by the median only.
 
 Calibration half (car time 3.85-18.85 s), where the decisions were made, against the test half (18.85-33.85 s):
 | | half | distance | final drift (3.1-3.2 m) | 1 m drift median / p90 | heading per lap |
@@ -100,15 +106,54 @@ Manual run 13:01 (no phone video: plausibility only):
 - Standing (0-2 s, 28.5-30.5 s, 64-67.5 s): 0.0 cm and ≤ 0.2° in both versions.
 - Reverse with the wheel full left (38-43 s; the command log shows speed 0): −26.5 cm and −129° (a right turn,
   as it should be) in both versions.
-- Full right circle at speed 30 (43.7-47.7 s): baseline 34 cm for 373°, a radius of 5.2 cm, impossible for this car.
-  Improved 50 cm for 364°, a radius of 7.9 cm.
+- Full right circle at speed 30: baseline 34 cm for 373°, a radius of 5.2 cm, impossible for this car.
+  The improved 7.9 cm first reported here was **wrong**: its window (43.7-47.7 s) did not match the full-lock
+  stretch. Corrected below.
+
+### The turn radius (checked again, 2026-12-30)
+Only the stretches where the wheel was really at full lock (from `telemetry.csv`), the true turn from the car's
+camera itself (the end frame matched to the start frame, SIFT + homography, 115-139 inliers):
+| | full lock (s) | true turn (camera) | improved turn | improved distance | radius (rear axle) |
+|---|---|---|---|---|---|
+| right circle (wheel 100, speed 30) | 43.74-47.60 | −375.6° (43.5-48.2) | −352° in the stretch, −379.5° whole | 60.4 cm | **9.8 cm** |
+| left circle (wheel 0, speed 30) | 75.74-80.30 | +348.4° (75.6-81.5) | +312° in the stretch, +352.9° whole | 54.6 cm | **10.0 cm** |
+
+- The heading agrees with the camera's own return within 4.0-4.5° a circle (1 %).
+- The tape measurement (`car_calibration`, circle.json): diameters of the rear axle's centre 23 cm (full left),
+  19-20 cm (right): radii 11.5 and 9.5-10 cm. The odometry's 9.8 (right) and 10.0 (left) agree on the right and are
+  13 % short on the left. The distance, not the angle, is the weak part in a spin: the ground band stalls for
+  about 0.2 s twice in each circle (at 137°/s the board ahead is blurred), so the radius is a lower bound.
+- The **13 cm** of the manufacturer's / collected table is a different point: the outer front wheel. With the rear
+  axle at R, the outer front wheel turns at sqrt((R + track/2)² + wheelbase²) = sqrt((10 + 1.35)² + 4.4²) = 12.2 cm
+  (right) and sqrt((11.5 + 1.35)² + 4.4²) = 13.6 cm (left). So 13 cm and ~10 cm are the same car.
+- The phone run (autonomous, wheel ≤ 5 for 0.6 s at 13.8 s and 19.0 s) gives 16.1-16.5 cm: the steering there was
+  still swinging to the lock (the command reaches the wheels ~0.5 s late), not a steady circle.
+
+### The yaw method of the parallel research (`research/yaw-accuracy-audit`, ChatGPT), on the same frames
+`tools/odometry_yaw_audit.py` run on the existing videos, same frames (`commands_path`, processed frames), the same
+fixed sync (3.85 s), no closure. Three yaw estimates from the same tracks: the current median, the median after a
+forward-backward check, and a robust 3-D rotation fit (separates the camera's tilt from the yaw).
+| run 12:49 vs phone | available | total (true 970°) | calibration half (461°) | test half (509°) | 1 s windows MAE / p90, test half |
+|---|---|---|---|---|---|
+| current median | 95.9 % | +992° (+2.3 %) | +474° (+3.0 %) | +515° (+1.2 %) | 7.34 / 13.19° |
+| + forward-backward | 97.2 % | +993° (+2.4 %) | +474° (+3.0 %) | +516° (+1.2 %) | 7.34 / 13.17° |
+| 3-D rotation fit | 98.5 % | +989° (+2.0 %) | +472° (+2.5 %) | +515° (+1.0 %) | 7.30 / 12.80° |
+
+Manual run 13:01, against the camera's own return: right circle −375.6° → median −381.0°, rotation fit −380.7°;
+left circle +348.4° → +352.9° / +352.5°. Standing 0.5-10.9 s (raw flow, no standstill gate): −9.6° / −8.6°.
+
+**Decision: not put in.** The rotation fit is better by 0.3-0.5 % of the turn (3-4° over 970°) and by 0.04° in the
+local windows: smaller than the ground truth's own error (the phone heading is the direction of travel, ±6° in
+0.2 s windows for every method: the error there is the reference, not the method). The left/right halves of the
+room agree to 0.16° a frame (p90 0.39°), so the tilt it removes is small on this car. It stays in the research
+branch; it can be tried again when there is a ground truth finer than the method.
 
 ![baseline vs improved against the phone](img/odometry_vo_compare.png)
 
 ### Against the goal (drift < 5 %, median < 3 %, heading < 18° after a real 360°)
 - Heading after a real lap: **met**. Median +4.1° (phone) and +7.2° (car camera only), against 18°. The
   worst single lap is 25° in the phone test, partly the phone's own heading noise, and 8.2° in the camera test.
-- Distance per lap: −1.1 % (median of 91 laps).
+- Distance per lap: −1.1 % (median of the 91 overlapping one-lap windows: about 2.6 laps of data).
 - Drift: **not met yet** over 1-2 m stretches (median 6-7 %). Over 3 m halves it is 3.0-3.6 %, and over the whole
   6.3 m it is 5.7 %. The local error is noise (the forward flow ±6 % per metre, the heading ±11° per metre,
   part of which is the ground truth itself). Most of the error left is not a bias.
@@ -118,6 +163,15 @@ Manual run 13:01 (no phone video: plausibility only):
 `simulator/app/telemetry/recorder.py` clipped the speed to 0-100, so reverse (S key) was saved as 0 in
 `telemetry.csv`. With reverse on (manual driving of the real car), the recorder now keeps the sign:
 `RaceRecorder(signed_speed=...)`, set by the web session from `allow_reverse`. Races still log 0-100.
+
+## Live in the app (the city app's map card)
+`go.py city` (and `go.py city-try` on a recording) now runs both maps live, display only (`tools/odometry_live.py`):
+Haim's original room map and the same map with the improved odometry, each in a thread of its own, pure dead
+reckoning (no lap closure, no board scaling). In the map card: **City / Haim / Improved / Both** and
+**Reset map**. Under the map: speed, turn rate, heading, distance, position and confidence (the share of the last
+second's frames where both the heading and the forward travel were measured) for both. A busy tracker skips the
+frame (counted as "skipped"), so the drive never waits; no command depends on it. On the 12:49 replay at its own
+pace: 0 frames skipped. `tools/pink30/drive.py --no-odometry` turns it off; `--odometry` shows it without `--city`.
 
 ## How to run
 ```
@@ -130,8 +184,8 @@ Manual run 13:01 (no phone video: plausibility only):
 Tests: `tests/test_odometry_vo.py`, `tests/test_odometry_audit.py`, `simulator/app/tests/test_recorder.py`.
 
 ## Next
-1. Put the improved channels into the live map: `RoomMapDrive` with `odometry_vo.install(learner, "improved")`,
-   display only. Then check that the map closes and that its lap is 247.5 cm without board scaling.
+1. Done: the live map in the app (above). Next: watch it on the car, and check the lap length on a run with a
+   phone video (247.5 cm is a check, never a value to tune to).
 2. More ground truth. The original phone files (the stickers then give the exact rear axle and heading), and
    phone videos of the manual tests (straight, reverse, circles). With one 30 s run, a calibration/test split
    is thin.

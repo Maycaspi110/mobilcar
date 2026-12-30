@@ -138,6 +138,10 @@ PAGE = """<!DOCTYPE html>
  .chip.wait{box-shadow:0 0 14px rgba(245,165,36,.35)}
  main.novideo{grid-template-columns:minmax(0,1fr) 380px;max-width:1500px;margin:0 auto}
  main.novideo #mapImg{max-height:80vh}
+ .odoT{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px;font-variant-numeric:tabular-nums}
+ .odoT th,.odoT td{padding:5px 8px;text-align:right;border-bottom:1px solid rgba(96,165,250,.12)}
+ .odoT td:first-child,.odoT th:first-child{text-align:left;color:var(--faint)}
+ .odoT th.h{color:#f5a524} .odoT th.i{color:#38bdf8}
  ::-webkit-scrollbar{width:8px} ::-webkit-scrollbar-thumb{background:rgba(56,189,248,.3);border-radius:8px}
 </style></head><body>
 <canvas id="bg"></canvas>
@@ -162,9 +166,15 @@ PAGE = """<!DOCTYPE html>
   <div class="ph"><h2>Driver's view &middot; the car's camera</h2><span class="sub">light, pedestrian and objects drawn in</span></div>
   <div class="media"><img id="videoImg" alt="live view"></div></section>
  <section class="panel" id="mapCard">
-  <div class="ph"><h2>The city from above</h2><button class="ghost" onclick="flip()">Direction &#8634;</button></div>
+  <div class="ph"><h2 id="mapTitle">The city from above</h2><button class="ghost" id="b_flip" onclick="flip()">Direction &#8634;</button></div>
+  <div class="pb odo" id="odoBar" style="display:none;padding-bottom:0"><div class="row">
+   <button id="m_city" onclick="odoMode('city')">City</button><button id="m_haim" onclick="odoMode('haim')">Haim</button>
+   <button id="m_improved" onclick="odoMode('improved')">Improved</button><button id="m_both" onclick="odoMode('both')">Both</button>
+   <button class="danger" onclick="odoReset()">Reset map &#8634;</button></div></div>
   <div class="media"><img id="mapImg" alt="city map" onclick="place(event)"></div>
-  <div class="pb" style="padding-top:0"><div class="hint" id="mapHint">Finding where the car is: it learns from the car's turns (drive a little).</div></div></section>
+  <div class="pb" style="padding-top:0"><div class="hint" id="mapHint">Finding where the car is: it learns from the car's turns (drive a little).</div>
+   <table class="odoT" id="odoT" style="display:none"><thead><tr><th></th><th class="h">Haim</th><th class="i">Improved</th></tr></thead>
+    <tbody id="odoRows"></tbody></table></div></section>
  <aside class="side">
   <section class="panel"><div class="ph"><h2>Traffic light</h2><span class="sub" id="lightMode">manual</span></div><div class="pb">
    <div class="tl"><div class="housing"><div class="lamp red" id="l_red"></div><div class="lamp yellow" id="l_yellow"></div>
@@ -244,6 +254,32 @@ async function cmd(c){ try{ await fetch('/city/'+c,{method:'POST'}); }catch(e){}
 async function place(e){ const r=e.target.getBoundingClientRect();
   try{ await fetch('/place?x='+((e.clientX-r.left)/r.width)+'&y='+((e.clientY-r.top)/r.height),{method:'POST'}); }catch(err){} }
 async function flip(){ try{ await fetch('/flip',{method:'POST'}); }catch(e){} }
+let ODO = null;
+async function odoMode(m){ try{ await fetch('/odo/mode/'+m,{method:'POST'}); }catch(e){} ODO = m; odoPoll(); }
+async function odoReset(){ if(!confirm('Reset the odometry map? Both maps start again from where the car is now.')) return;
+  try{ await fetch('/odo/reset',{method:'POST'}); }catch(e){} }
+const ODO_ROWS = [['Speed', r => r.speed_cm_s.toFixed(1)+' cm/s'], ['Turn rate', r => r.rate_deg_s.toFixed(0)+' &deg;/s'],
+  ['Heading', r => r.yaw_deg.toFixed(0)+' &deg;'], ['Distance', r => r.dist_cm.toFixed(0)+' cm'],
+  ['Position', r => (r.x*100).toFixed(0)+', '+(r.y*100).toFixed(0)+' cm'],
+  ['Confidence', r => Math.round(r.conf*100)+' %'+(r.dropped ? ' &middot; '+r.dropped+' skipped' : '')]];
+async function odoPoll(){
+ try{
+  const o = await (await fetch('/odo')).json();
+  $('odoBar').style.display = o.on ? '' : 'none';
+  if(!o.on) return;
+  ODO = o.mode;
+  for(const m of ['city','haim','improved','both']) $('m_'+m).classList.toggle('on', o.mode===m);
+  const city = o.mode === 'city';
+  $('odoT').style.display = city ? 'none' : '';
+  $('b_flip').style.display = city ? '' : 'none';
+  $('mapTitle').textContent = city ? 'The city from above' : 'Odometry: the path the camera measured';
+  if(!city){
+   const h = o.maps.haim, i = o.maps.improved;
+   $('odoRows').innerHTML = ODO_ROWS.map(([n,f]) => '<tr><td>'+n+'</td><td>'+(h?f(h):'-')+'</td><td>'+(i?f(i):'-')+'</td></tr>').join('');
+  }
+ }catch(e){}
+}
+setInterval(odoPoll, 250); odoPoll();
 document.addEventListener('keydown', e => {
   if(e.target.tagName==='INPUT') return;
   const k = {r:'red',y:'yellow',g:'green',a:'timer',p:'pedestrian',s:'slow',o:'obstacle',x:'reset',' ':'emergency',c:'oncoming',w:'crowd',b:'bike',l:'live'}[e.key.toLowerCase()];
@@ -260,7 +296,10 @@ async function poll(){
   $('videoCard').style.display = s.has_video ? '' : 'none';
   document.querySelector('main').classList.toggle('novideo', !s.has_video);
   $('b_fin').style.display = s.can_finish ? '' : 'none';
-  $('mapHint').textContent = s.place ? ('The map follows the car (its turns, seen by the camera). Stop line in '
+  if($('m_city')) $('m_city').style.display = s.has_city_map ? '' : 'none';
+  $('mapHint').textContent = (s.odo_mode && s.odo_mode !== 'city')
+    ? 'Amber = the original map (Haim), blue = the improved odometry. Pure camera measurement: no lap correction, so the drift shows. Reset map starts both from where the car is now.'
+    : s.place ? ('The map follows the car (its turns, seen by the camera). Stop line in '
       + Math.round(s.place.stop_cm) + ' cm, zebra crossing in ' + Math.round(s.place.cross_cm) + ' cm. Click to correct.')
     : "Finding where the car is: it learns from the car's turns (drive a little). Click the map to help.";
   $('mapCard').style.display = s.has_map ? '' : 'none';
@@ -326,6 +365,7 @@ class CityApp:
         self._map_seq = 0
         self.on_finish = None                # set by the live drive: ends the run (no camera window to press q in)
         self.view = None                     # tools.city_view.CityView: the map from above (real car / replay)
+        self.odo_view = None                 # tools.odometry_live.OdometryMapView: the same card, with the odometry
         self.app = self._make_app()
         self._server = None
 
@@ -352,11 +392,19 @@ class CityApp:
         def loop():
             while True:
                 try:
-                    self.publish_map(view.render(time.monotonic()))
+                    self.publish_map(self.view.render(time.monotonic()))
                 except Exception as e:                       # the map must never stop the car
                     print("city map:", e)
                 time.sleep(1.0 / fps)
         threading.Thread(target=loop, daemon=True, name="city-map").start()
+
+    def show_odometry(self, view, fps: float = 8.0) -> None:
+        """The map card switches between the city and the odometry (Haim's map / the improved one / both)."""
+        self.odo_view = view
+        if self.view is None:
+            self.show_map(view, fps)
+        else:
+            self.view = view                  # the running drawing thread picks it up
 
     def _stream(self, which: str):
         seen = -1
@@ -381,7 +429,34 @@ class CityApp:
             s["has_video"] = self._jpeg is not None
             s["has_map"] = self._map_jpeg is not None
             s["can_finish"] = self.on_finish is not None
+            s["odo_mode"] = None if self.odo_view is None else self.odo_view.mode
+            s["has_city_map"] = self.odo_view is None or self.odo_view.city_view is not None
             return s
+
+        @app.get("/odo")
+        def odo():
+            """The live odometry readings of both maps (speed, turn rate, heading, distance, confidence)."""
+            if self.odo_view is None:
+                return {"on": False}
+            return {"on": True, "mode": self.odo_view.mode, "maps": self.odo_view.odo.status()}
+
+        @app.post("/odo/mode/{mode}")
+        def odo_mode(mode: str):
+            if self.odo_view is None:
+                raise HTTPException(404, "no odometry in this run")
+            try:
+                self.odo_view.set_mode(mode)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            return {"ok": True, "mode": mode}
+
+        @app.post("/odo/reset")
+        def odo_reset():
+            if self.odo_view is None:
+                raise HTTPException(404, "no odometry in this run")
+            self.odo_view.reset()
+            self.city.log("Odometry map reset: both maps start again from here")
+            return {"ok": True}
 
         @app.post("/finish")
         def finish():
@@ -405,7 +480,7 @@ class CityApp:
 
         @app.post("/flip")
         def flip():
-            if self.view is not None:
+            if self.view is not None and getattr(self.view, "loc", None) is not None:
                 self.view.loc.flip()
                 self.city.log("Map: the car's direction switched")
             return {"ok": self.view is not None}
