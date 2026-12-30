@@ -65,10 +65,13 @@ def test_bypass_in_closed_loop_never_touches_the_object_and_comes_back_to_the_la
     # tests/sim_bypass.py: camera delay, a car faster / slower than it thinks, the object off the middle
     for lat, vf, rf, oy in [(0.3, 1.0, 1.0, 0.0), (0.5, 1.3, 0.9, -3.0), (0.5, 0.75, 1.1, 3.0),
                             (0.4, 1.0, 1.0, 1.5), (0.5, 1.3, 1.0, 0.0)]:
-        r = sim_bypass.run(obj_y=oy, v_factor=vf, latency=lat, r_factor=rf)
+        # 20 s: stopped 2 cm from it, it backs up first (a slow car with a slow camera needs ~16 s to be back)
+        r = sim_bypass.run(obj_y=oy, v_factor=vf, latency=lat, r_factor=rf, seconds=20.0)
         assert not r["hit"] and r["passed"], (lat, vf, rf, oy, r["final"])
         assert abs(r["final"][1]) < 2.0 and abs(r["final"][2]) < 10.0  # back in the lane, straight
-        assert r["min_gap"] >= 2.0                                     # it stopped at least 2 cm before it
+        # it stopped at least 2 cm before it (30-12: it now comes up to 2 cm; with a camera delay of 0.5 s, more than
+        # the 0.2-0.3 s measured on the car, it comes closer but never touches it)
+        assert r["min_gap"] >= (2.0 if lat <= 0.4 else 0.5), (lat, vf, r["min_gap"])
 
 
 def test_going_round_stays_inside_the_track():
@@ -86,8 +89,10 @@ def test_going_round_stays_inside_the_track():
 
 
 def test_stop_only_never_moves_towards_the_object():
-    r = sim_bypass.run(go_around=False, latency=0.5, v_factor=1.3)
+    r = sim_bypass.run(go_around=False, latency=0.3, v_factor=1.3)
     assert not r["hit"] and not r["passed"] and r["min_gap"] >= 2.0 and r["states"][-1] == "HOLD"
+    r = sim_bypass.run(go_around=False, latency=0.5, v_factor=1.3)     # a slow camera and a fast car: closer
+    assert not r["hit"] and not r["passed"] and r["min_gap"] >= 0.5 and r["states"][-1] == "HOLD"
 
 
 def test_blocked_after_max_tries():
@@ -158,3 +163,51 @@ def test_detector_sees_the_car_move():
     for k in range(3):
         det.detect(np.roll(still, 25 * (k + 1), axis=1))
     assert det.moving
+
+
+DATA = ROOT / "tests" / "data" / "obstacles"
+
+
+def _near_in(path) -> bool:
+    det = BoardObstacleDetector()
+    det.wheel = float(path.stem.rsplit("_w", 1)[1])                  # the steering of that frame (the strip bends)
+    img = cv2.imread(str(path))
+    for _ in range(12):                                              # it learns the board's colour over a few frames
+        obs = det.detect(img)
+    return any(o.near for o in obs)
+
+
+def test_the_lamps_sheen_on_the_board_is_not_an_object():
+    # 30-12 09:44: the car stopped twice (25.7 s, 47.4 s: the same place on both laps) with nothing on the road:
+    # the ceiling lamp shining on the board. Real objects (the white earbuds case, 28-12) are still found.
+    glare = sorted(DATA.glob("glare_*.jpg"))
+    real = sorted(DATA.glob("earbuds_*.jpg")) + sorted(DATA.glob("object_*.jpg"))
+    assert len(glare) == 5 and len(real) == 4
+    assert [p.name for p in glare if _near_in(p)] == []
+    assert [p.name for p in real if not _near_in(p)] == []
+
+
+def test_detector_ignores_a_bright_pale_patch_but_finds_a_white_box():
+    img = np.full((360, 640, 3), (205, 117, 191), np.uint8)          # the board's pink (BGR)
+    img[:150] = (120, 125, 130)
+    sheen = img.copy()
+    cv2.ellipse(sheen, (320, 260), (70, 40), 0, 0, 360, (240, 205, 235), -1)   # the board, washed out by a lamp
+    det = BoardObstacleDetector()
+    for _ in range(5):
+        assert not any(o.near for o in det.detect(sheen))
+    box = img.copy()
+    cv2.rectangle(box, (260, 150), (380, 300), (235, 235, 235), -1)  # a white box (the earbuds case is white)
+    det = BoardObstacleDetector()
+    for _ in range(5):
+        obs = det.detect(box)
+    assert obs and obs[0].near
+
+
+def test_it_comes_up_to_2_cm_from_the_object_and_not_closer():
+    # 30-12: stop 2 cm before the object, not as soon as it is "near" (16.5 cm). The camera's delay 0.2-0.3 s
+    # (measured), the car as fast as it thinks, or faster / slower; never touching it.
+    for lat, vf in ((0.2, 1.0), (0.3, 1.0), (0.3, 1.3), (0.3, 0.75)):
+        r = sim_bypass.run(latency=lat, v_factor=vf, go_around=False)
+        assert not r["hit"] and 2.0 <= r["min_gap"] <= 4.5, (lat, vf, r["min_gap"])
+    r = sim_bypass.run(latency=0.5, v_factor=1.3, go_around=False)  # a much slower camera: closer, still no touch
+    assert not r["hit"] and r["min_gap"] >= 0.5

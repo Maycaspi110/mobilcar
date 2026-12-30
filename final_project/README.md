@@ -262,3 +262,23 @@ twice (a window and the app).
 - Test (tests/sim_bypass.py, a speed controller that starts backing up 1.2 s late): old code 0 of 36 cases, now 27
   of 36 (all 12 at the right speed; the rest: an object seen only at 14 cm with the speed 20-25 % off).
   The 17:49 run was not on the board (board = 0 %: the camera saw the room), so it says nothing about the track.
+
+## 30-12: it stopped for nothing, and now it comes up to 2 cm
+
+- **The false object (run 20261230_094418, 25.7 s and 47.4 s, the same place on both laps):** the ceiling lamp
+  shining on the board. There the board loses its colour (its hue, ~0.4 of its saturation, 30-70 brighter); the
+  detector took the hole in the board for an object. Every real object of 28-12 / 29-12 was darker than the board
+  there. `BoardObstacleDetector` drops an "object" that is mostly the board's hue, washed out and brighter
+  (GLARE_*). On the recordings: the 156 false near frames of 094418 -> 4, and no stop at all; the real objects of
+  212643 (white earbuds case), 212247, 184706, 171538: nothing lost. Frames in `tests/data/obstacles/`.
+- **Where it stops:** not as soon as the object is "near" (16.5 cm) but 2 cm before it: it comes up slowly and brakes
+  when the object, carried on by the measured speed once it is under the picture, will be 2 cm from the bumper
+  (`AvoidConfig.stop_gap_cm`, `stop_lead_s` 0.4: the picture still moves ~0.3 s after the brake). Simulator: 2.0-3.0 cm
+  with the measured camera delay.
+- **Going round from 2 cm:** looking again (BLOCKED), the object hides the lines; a side it cannot see keeps the edge
+  seen on the way in (before, it planned over the solid line). On the way out, the object straight ahead at the
+  bumper = not out far enough: stop, look, plan again. Simulator, reverse starting 1.2 s late, 36 cases: 36/36 at the
+  measured delay (0.3 s); 34/36 at 0.2 and 0.4 s (an object put down 14 cm in front of a car 20 % slower than it
+  thinks; seen from 60 cm: all pass).
+- **App:** the pictures come one by one (`/frame/video`, `/frame/map`), so after a break in the connection the camera
+  comes back by itself. An oncoming car: the car keeps clearly right (wheel +14, smooth) while it passes.

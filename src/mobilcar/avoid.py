@@ -74,6 +74,15 @@ class AvoidConfig:
     # A step in a new direction is timed from when the camera sees the car move (ObstacleDetector.moving):
     move_wait_s: float = 3.0    # at most this long (no motion: it goes on, timed from then)
     move_lag_s: float = 0.2     # the picture shows the motion this late (run 29-12 17:49: forward 0.2-0.25 s)
+    # --- where it stops (30-12): 2 cm from the object, not as soon as it is "near" (16.5 cm). The camera is
+    # front_cm - cam_x_cm = 1.9 cm behind the bumper and sees the board from 5.5 cm on; after the brake the picture
+    # still moves ~0.3 s (30-12 09:44, 25.7 s and 47.4 s): the car goes on ~v * stop_lead_s + stop_coast_cm.
+    # It brakes when the object (as last seen, carried on by the speed when it is under the picture) is that far.
+    stop_gap_cm: float = 2.0
+    stop_lead_s: float = 0.4    # measured 0.2-0.3 s; 0.4 keeps 2 cm also with a slower camera (sim 0.5 s)
+    stop_coast_cm: float = 0.5
+    view_min_cm: float = 5.5    # the nearest board the camera sees (row 180 of 180)
+    approach_hold_s: float = 0.6   # an object no longer seen (under the picture, or one frame missed): this long
     safety_cm: float = 8.0      # going round, from "past it" on: something nearer than this in front = stop again,
     latency_s: float = 0.5      # ... once the step has run this long (the camera shows the past: ~0.3-0.5 s)
     history_s: float = 3.0
@@ -244,6 +253,9 @@ class ObstacleAvoider:
         self.caution_until = -1.0
         self.moving = False         # the last command sent while driving had speed > 0
         self.braking = False
+        self._near_seen: tuple[float, float] | None = None       # (t, dist cm) of the last near object while driving
+        self._road_fresh = True                                   # last_road is from this stop's way in
+        self._stop_est: float | None = None                       # how far the object is when standing (estimate)
         self.v_meas: float | None = None                           # cm/s at self.v_speed, from the approach
         self.back_scale, self.rev_moving, self._byp_t, self._plan_dist = 1.0, 0.0, 0.0, 0.0   # backing up: measured
         self.cam_moving: bool | None = None    # the camera sees the car move (None = not known)
@@ -324,7 +336,23 @@ class ObstacleAvoider:
         dt = t - self.t0
 
         if self.state == "DRIVE":
-            if self.seen >= c.confirm:
+            if near is not None and self.seen >= c.confirm:
+                self._near_seen = (t, near.dist_cm)
+            if self._near_seen is not None and t - self._near_seen[0] > c.approach_hold_s:
+                self._near_seen = None
+            close = False
+            if self._near_seen is not None:
+                self._measure_speed()                     # the speed from the way in, every frame (not assumed)
+                v = self._v(min(speed, c.caution_speed)) if self.moving else 0.0
+                d_now = self._near_seen[1] - v * (t - self._near_seen[0])     # carried on under the picture
+                cam_front = c.front_cm - c.cam_x_cm
+                close = (not self.moving or front_blocked or
+                         d_now - v * c.stop_lead_s - c.stop_coast_cm <= cam_front + c.stop_gap_cm)
+                if close:
+                    self._stop_est = max(cam_front + 0.3, d_now - v * c.stop_lead_s - c.stop_coast_cm)
+            if close:
+                self._near_seen = None
+                self._road_fresh = True
                 self.tries += 1
                 self.braking = self.moving and c.brake_s > 0
                 self._measure_speed()
@@ -332,6 +360,9 @@ class ObstacleAvoider:
                 dt = 0.0
             else:
                 self.reason = ""
+                if self._near_seen is not None and speed > c.caution_speed:
+                    speed = c.caution_speed
+                    self.reason = "object ahead: coming up to it"
                 if t < self.caution_until and speed > c.caution_speed:
                     speed = c.caution_speed
                     self.reason = "object ahead: slow"
@@ -360,9 +391,9 @@ class ObstacleAvoider:
             self.reason = "obstacle ahead: looking"
             if near is not None:
                 self.looks.append((t, near.dist_cm, near.left_cm, near.right_cm,
-                                   getattr(near, "road_left_cm", -99.0), getattr(near, "road_right_cm", 99.0)))
+                                   getattr(near, "road_left_cm", -99.0), getattr(near, "road_right_cm", 99.0), True))
             elif front_blocked:                                 # right at the bumper: its base is below the picture
-                self.looks.append((t, 5.0, -c.obj_min_w_cm / 2, c.obj_min_w_cm / 2, -99.0, 99.0))
+                self.looks.append((t, 5.0, -c.obj_min_w_cm / 2, c.obj_min_w_cm / 2, -99.0, 99.0, False))
             if dt < c.look_s:
                 return 50.0, 0.0
             if self.clear >= c.clear_frames:
@@ -397,7 +428,7 @@ class ObstacleAvoider:
             if self.state == "BLOCKED" and c.go_around and dt >= c.retry_s and self.tries < c.max_tries:
                 self.tries += 1                                 # no way round yet: look again, plan again
                 self.looks.clear()
-                self.last_road = None                           # what it saw on the way in: measure again
+                self._road_fresh = False                        # what it sees now counts (below, _plan_inputs)
                 self._enter("LOOK", t)
                 self.reason = "road blocked: looking again"
             return 50.0, 0.0
@@ -415,6 +446,8 @@ class ObstacleAvoider:
         self.tries = 0
         self.history.clear()
         self.approach.clear()
+        self._near_seen = None
+        self.last_road = None
         self.moving = False
         self.plan = None
         self._enter("DRIVE", t)
@@ -445,14 +478,23 @@ class ObstacleAvoider:
         if not recent:
             return None
         dist = float(np.median([q[1] for q in recent]))
+        if dist <= c.view_min_cm + 0.5 and self._stop_est is not None:
+            dist = min(dist, self._stop_est)      # its base is under the picture: as far as the stop left it
         left = float(np.median([q[2] for q in recent]))
         right = float(np.median([q[3] for q in recent]))
         # the track's edges: the middle of the recent frames (28-12 21:26: one frame with a false edge 3.4 cm
         # beside the car, the nearest of all, took every way round away and it waited a minute; the planner keeps
         # its own room for the error, line_gap_cm / swing_err)
         road = (float(np.median([q[4] for q in recent])), float(np.median([q[5] for q in recent])))
-        if self.last_road is not None and t - self.last_road[0] <= 4.0:    # seen on the way in / while stopping
-            road = (max(road[0], self.last_road[1]), min(road[1], self.last_road[2]))
+        if self.last_road is not None:
+            lr, rr = self.last_road[1], self.last_road[2]
+            if self._road_fresh and t - self.last_road[0] <= 4.0:      # seen on the way in / while stopping
+                road = (max(road[0], lr), min(road[1], rr))
+            elif not any(len(q) > 6 and q[6] for q in recent):
+                # looking again (BLOCKED): what it sees now counts, but a side it cannot see keeps the edge seen
+                # before (30-12: stopped 2 cm from it, the object hides the lines; with the edges forgotten it
+                # planned a way round over the solid line)
+                road = (road[0] if road[0] > -90 else lr, road[1] if road[1] < 90 else rr)
         o = next((o for o in obstacles if o.near), None)
         # the side with more room; the left (overtaking) unless the right has clearly more
         room_l, room_r = (o.free_left, o.free_right) if o is not None else (0.5, 0.5)
@@ -532,7 +574,11 @@ class ObstacleAvoider:
             self._byp_t = t
         self.reason = f"going round: {st.what} ({p.text()})"
         late = st.what in ("past it", "back in", "level") and dt > c.latency_s
-        if fwd and late and near is not None and near.dist_cm <= c.safety_cm:
+        # 30-12: on the way out too (the car slower than it thinks swings out less): the object straight ahead at
+        # the bumper (or under the picture) = it is not out far enough: stop, look again, plan again
+        early = st.what in ("out", "straighten") and dt > c.latency_s
+        at_bumper = front_blocked or (near is not None and near.dist_cm <= c.front_cm - c.cam_x_cm + c.margin_cm + 2.5)
+        if fwd and ((late and near is not None and near.dist_cm <= c.safety_cm) or (early and at_bumper)):
             self.braking = True                                   # something in front again: stop and look
             self._enter("STOP", t)
             self.tries += 1

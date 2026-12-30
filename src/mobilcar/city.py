@@ -34,7 +34,8 @@ class CityConfig:
     # a more living city (28-12, May): cars coming the other way, a crowd and a cyclist on the zebra, and a "live"
     # mode that starts such things by itself. Drawn in the app (camera and map); only the car's reaction is real.
     oncoming_s: float = 4.0           # an oncoming car: from far ahead to past the car
-    oncoming_nudge: float = 6.0       # ... the car keeps a little right (wheel %, + = right) while it passes
+    oncoming_nudge: float = 14.0      # ... the car keeps right (wheel %, + = right) while it passes (30-12: 6 was
+                                      # too little to see; it turns right as the car comes, holds, then back)
     bike_speed: float = 2.2           # a cyclist crosses this many times faster than a pedestrian
     live_every_s: tuple = (6.0, 12.0) # live city: the next event after this many seconds (random)
 
@@ -182,7 +183,7 @@ class CityState:
             else:
                 k = self._oncoming_k(now)
                 if k is not None and speed > 0:                    # it passes on the left: keep a little right
-                    nudge = c.oncoming_nudge * math.sin(math.pi * min(1.0, max(0.0, (k - 0.3) / 0.65)))
+                    nudge = c.oncoming_nudge * self.oncoming_profile(k)
                     if nudge > 0.5:
                         wheel, reason = min(100.0, wheel + nudge), "oncoming car: keeping right"
                 if self.light == YELLOW and speed > c.yellow_speed:
@@ -217,6 +218,15 @@ class CityState:
                 self._rng.choice(("pedestrian", "crowd", "bike"))
             if kind != "oncoming" or now >= self.oncoming_until:
                 self.events.append((round(now - self._t_start, 1), self._event(kind, now)))
+
+    @staticmethod
+    def oncoming_profile(k: float) -> float:
+        """0..1: how much the car keeps right while the oncoming car is k of its way (0 far ahead, 1 past):
+        it starts turning as the car gets near (0.15), is fully right while it passes (0.4-0.8), then back."""
+        def smooth(a, b):
+            u = min(1.0, max(0.0, (k - a) / (b - a)))
+            return u * u * (3 - 2 * u)
+        return smooth(0.15, 0.4) * (1.0 - smooth(0.8, 1.0))
 
     def _oncoming_k(self, now: float):
         """How far the oncoming car got: 0 = far ahead, 1 = past the car; None = none."""

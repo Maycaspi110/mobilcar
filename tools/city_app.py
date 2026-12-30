@@ -15,7 +15,7 @@ import time
 import cv2
 import numpy as np
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from mobilcar.city import CityState
 
@@ -160,10 +160,10 @@ PAGE = """<!DOCTYPE html>
 <main>
  <section class="panel" id="videoCard">
   <div class="ph"><h2>Driver's view &middot; the car's camera</h2><span class="sub">light, pedestrian and objects drawn in</span></div>
-  <div class="media"><img src="/video" alt="live view"></div></section>
+  <div class="media"><img id="videoImg" alt="live view"></div></section>
  <section class="panel" id="mapCard">
   <div class="ph"><h2>The city from above</h2><button class="ghost" onclick="flip()">Direction &#8634;</button></div>
-  <div class="media"><img id="mapImg" src="/map" alt="city map" onclick="place(event)"></div>
+  <div class="media"><img id="mapImg" alt="city map" onclick="place(event)"></div>
   <div class="pb" style="padding-top:0"><div class="hint" id="mapHint">Finding where the car is: it learns from the car's turns (drive a little).</div></div></section>
  <aside class="side">
   <section class="panel"><div class="ph"><h2>Traffic light</h2><span class="sub" id="lightMode">manual</span></div><div class="pb">
@@ -293,6 +293,25 @@ async function poll(){
  }catch(e){ $('conn').innerHTML = '<span class="dot" style="background:var(--red)"></span>not connected'; }
 }
 setInterval(poll, 200); poll();
+/* 30-12: the pictures come one by one (not one endless stream): after any break in the connection the
+   next request brings the picture back by itself, and no connection stays open */
+function pictures(img, which, fps){
+ let seen = -1, url = null;
+ async function next(){
+  const t0 = performance.now();
+  try{
+   const r = await fetch('/frame/'+which+'?after='+seen, {cache:'no-store'});
+   if(r.status === 200){
+    seen = +(r.headers.get('X-Seq') || seen);
+    const u = URL.createObjectURL(await r.blob());
+    img.src = u; if(url) URL.revokeObjectURL(url); url = u;
+   }
+  }catch(e){ await new Promise(ok => setTimeout(ok, 500)); }
+  setTimeout(next, Math.max(0, 1000/fps - (performance.now() - t0)));
+ }
+ next();
+}
+pictures($('videoImg'), 'video', 20); pictures($('mapImg'), 'map', 8);
 </script></body></html>
 """
 
@@ -397,6 +416,20 @@ class CityApp:
                 return self.city.command(cmd)
             except ValueError as e:
                 raise HTTPException(400, str(e))
+
+        @app.get("/frame/{which}")
+        def frame(which: str, after: int = -1):
+            """The latest picture (video or map); waits up to 0.5 s for one newer than `after`."""
+            t_end = time.monotonic() + 0.5
+            while True:
+                with self._lock:
+                    jpg, seq = (self._jpeg, self._seq) if which == "video" else (self._map_jpeg, self._map_seq)
+                if (jpg is not None and seq != after) or time.monotonic() >= t_end:
+                    break
+                time.sleep(0.01)
+            if jpg is None:
+                return Response(status_code=204)
+            return Response(jpg, media_type="image/jpeg", headers={"X-Seq": str(seq), "Cache-Control": "no-store"})
 
         @app.get("/video")
         def video():

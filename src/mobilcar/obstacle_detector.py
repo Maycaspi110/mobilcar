@@ -350,6 +350,11 @@ class BoardObstacleDetector:
     EXT_ROWS, EXT_MAX = 12, 90  # its width: the board ends >= EXT_ROWS nearer than its far end, <= EXT_MAX px more
     CAR_EDGE_CM = 2.9          # the car's half width (+ a little): the track's edge is never under the car
     BITE_BOARD = 0.5           # ... and less than this of the bite is the board (pale, bright: cut off by a line)
+    # 30-12 09:44 (25.4 s and 47.1 s, the same place on both laps): the ceiling lamp's sheen on the board took the
+    # board's colour away there (its hue, ~0.4 of its saturation, 30-70 brighter) and the car stopped for nothing.
+    # Every real object of the 28-12 / 29-12 runs was darker than the board there (12-35). Not an object: >= GLARE_MAX
+    # of the GLARE_ROWS rows above its base is the board's hue, >= GLARE_CHROMA of its saturation, >= GLARE_L brighter.
+    GLARE_ROWS, GLARE_L, GLARE_CHROMA, GLARE_MAX = 12, 8.0, 0.2, 0.5   # 28-12 runs: no real object lost
 
     def __init__(self, near_row: int | None = None):
         self.ref_ang, self.ref_chroma = -20.0, 50.0     # the board's colour, learned in front of the car
@@ -399,6 +404,9 @@ class BoardObstacleDetector:
         # for the bite test: the board's hue, even washed out by glare far away, and as bright as the board
         self._pale = (np.abs(ang - self.ref_ang) <= self.BROAD_TOL) & (chroma >= 0.3 * self.ref_chroma) & \
             (L >= ref_L - 25)
+        # for the glare test: the board's own colour, washed out and brighter than the board (the lamp's sheen)
+        self._sheen = (np.abs(ang - self.ref_ang) <= self.BROAD_TOL) & (chroma >= self.GLARE_CHROMA * self.ref_chroma) & \
+            (L >= ref_L + self.GLARE_L)
         return np.isin(lbl, seeds[seeds > 0]), line
 
     def _free(self, region: np.ndarray) -> np.ndarray:
@@ -440,6 +448,14 @@ class BoardObstacleDetector:
                 lo, hi = min(lo, int(free[x])), max(hi, int(free[x]))
             x += 1
             yield x0, x
+
+    def _glare(self, x0: int, x1: int, free: np.ndarray) -> bool:
+        """The 'object' at columns x0..x1 is only the board shining (see GLARE_MAX)."""
+        m = np.zeros((self.H, self.W), bool)
+        for x in range(max(0, x0), min(self.W, x1)):
+            m[max(self.HORIZON, int(free[x]) - self.GLARE_ROWS):int(free[x]), x] = True
+        m &= ~self.region
+        return bool(m.sum() >= 20 and self._sheen[m].mean() >= self.GLARE_MAX)
 
     def _step(self, free: np.ndarray, a: int, b: int, y: int) -> float:
         side = free[max(0, a):max(0, min(self.W, b))]
@@ -491,6 +507,8 @@ class BoardObstacleDetector:
             rim = self._boardlike[max(0, y - self.RIM_H):max(1, y - 1), x0:x1]
             if rim.size and rim.mean() >= self.RIM_MAX:
                 continue                                               # the board's far edge, not an object
+            if self._glare(x0, x1, free):
+                continue                                               # the lamp shining on the board
             span = H - self.HORIZON
             fl = float(np.mean(H - free[:x0])) / span if x0 > 0 else 0.0
             fr = float(np.mean(H - free[x1:])) / span if x1 < W else 0.0
@@ -503,6 +521,8 @@ class BoardObstacleDetector:
         for x0, x1, y in self._bites(free):
             if any(o.x0 < x1 * fw / W and o.x1 > x0 * fw / W for o in out):
                 continue                                               # already found as a flat base
+            if self._glare(x0, x1, free):
+                continue                                               # the lamp shining on the board
             sx, sy = fw / W, fh / H
             span = H - self.HORIZON
             fl = float(np.mean(H - free[:x0])) / span if x0 > 0 else 0.0
