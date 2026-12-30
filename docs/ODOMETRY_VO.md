@@ -346,6 +346,9 @@ This laptop's CPU is hybrid: logical CPUs 0-7 are the fast cores, 8-23 the slow 
 off in `go.py city` (`--go-around` turns it on). The car stops before an object and waits, and the stops, traffic
 light and app events are as they were.
 
+## The accuracy report (part 2, final)
+All the experiments of 2026-12-30 scored together (standing, straight pushes against a phone video, the 12:49 phone run, 15 laps, live against replay): [VO_REPORT.md](VO_REPORT.md).
+
 ## How to run
 ```
 .venv\Scripts\python tools\odometry_gt.py PHONE.mp4                              # ground truth (scoring only)
