@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from mobilcar import demo17
 from mobilcar.asg_engine import make_pipeline
 from mobilcar.config import load_config
+from mobilcar.board_topview import commands_path
 from mobilcar.room_map import RoomMapDrive
 
 
@@ -26,12 +27,12 @@ def replay(run, cfg, board_cm, drop, out):
     drive.learner.board_cm = board_cm
     video = cv2.VideoCapture(str(run / "original.mp4"))
     try:
-        with (run / "commands.csv").open() as f:
+        with commands_path(run).open() as f:
             for i, row in enumerate(csv.DictReader(f)):
                 ok, frame = video.read()
                 if not ok or int(row["frame"]) != i:
                     raise ValueError(f"Missing or misaligned video frame {i} in {run}")
-                if not int(row["processed"]) or i % 50 >= 50 - drop:
+                if not int(row.get("processed") or 1) or i % 50 >= 50 - drop:
                     continue
                 t = float(row["time"])
                 result = pipe.step(frame, t, render=False)

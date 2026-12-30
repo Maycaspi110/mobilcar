@@ -16,10 +16,14 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from mobilcar.board_topview import commands_path  # noqa: E402
 
 DUP_LEVEL = 0.3        # mean grey difference (0-255) on an 80 x 45 picture: below = the same picture again
 FREEZE_S = 0.5         # frames further apart than this = the video stopped (board_topview.FREEZE_GAP_S)
@@ -32,7 +36,7 @@ def read_commands(path: Path) -> dict:
     t = np.array([float(r["time"]) for r in rows])
     return {"frame": frame, "time": t, "wheel": np.array([float(r["wheel"]) for r in rows]),
             "speed": np.array([float(r["speed"]) for r in rows]),
-            "processed": np.array([int(r["processed"]) for r in rows])}
+            "processed": np.array([int(r.get("processed") or 1) for r in rows])}
 
 
 def video_scan(path: Path) -> dict:
@@ -71,7 +75,7 @@ def audit(run: Path) -> dict:
     run = Path(run)
     rep: dict = {"run": run.name}
     vid = video_scan(run / "original.mp4")
-    cmd = read_commands(run / "commands.csv")
+    cmd = read_commands(commands_path(run))
     n = vid["frames"]
     rep["video"] = {k: vid[k] for k in ("frames", "width", "height", "nominal_fps")}
     fr, t = cmd["frame"], cmd["time"]

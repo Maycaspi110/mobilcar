@@ -199,11 +199,19 @@ FREEZE_GAP_S = 0.5
 TYPICAL_LAP_M = (2.6, 3.6)
 
 
+def commands_path(run_dir: str | Path) -> Path:
+    """the per-frame command log of a run: commands.csv (autonomous runs) or telemetry.csv (manual web runs,
+    go.py with no argument: the same time,frame,wheel,speed columns, no `processed`, every frame is a command)."""
+    run_dir = Path(run_dir)
+    p = run_dir / "commands.csv"
+    return p if p.exists() or not (run_dir / "telemetry.csv").exists() else run_dir / "telemetry.csv"
+
+
 def frame_times(run_dir: str | Path, n: int) -> np.ndarray | None:
     """real time (s) of every original.mp4 frame from run_dir/commands.csv (one row per original frame), or None.
     original.mp4 has a nominal fps (20.13 on 15:23) that is not the real frame rate (~25), and it has no gap for
     a video freeze, so frame / fps is not a time."""
-    path = Path(run_dir) / "commands.csv"
+    path = commands_path(run_dir)
     if not path.exists() or n <= 0:
         return None
     import csv
