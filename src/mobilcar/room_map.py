@@ -346,6 +346,10 @@ class RoomMap(Demo18Map):
     # Map 18: 22 / 9 cm.
     MAX_GAP_M = 0.60
     MAX_STEP_M = 0.12
+    # 2026-12-30 (odometry-vo, off by default): the frame's step as an arc about the rear axle. With X the
+    # forward part of the step in the frame's first pose and d the turn: sideways X tan(d/2), arc length
+    # X d / sin d (d = 0: a straight step; reverse: X < 0, the same formulas).
+    arc_motion = False
     KEYFRAME_STEP_M = 0.35
     MAX_KEYFRAMES = 24
     MIN_LAP_DIST_M = 1.8
@@ -519,9 +523,13 @@ class RoomMap(Demo18Map):
         self.off_lines_reason = off_reason
         reliable_fwd = (not off_lines) and (self.forward.last_near >= 6)
         delta[:2] = self.travel.update(dt, delta[0], forward, on_board, reliable=reliable_fwd), 0.0
+        travelled = max(float(delta[0]), 0.0)
+        if self.arc_motion and abs(delta[2]) > 1e-9 and abs(delta[2]) < 1.5:
+            delta[1] = delta[0] * math.tan(delta[2] / 2.0)
+            travelled = max(float(delta[0]) * float(delta[2]) / math.sin(float(delta[2])), 0.0)
+        self.last_step = (float(delta[0]), float(delta[2]))      # the frame's raw motion (forward, turn)
         self.pose[:2] += rotation(self.pose[2]) @ delta[:2]
         self.pose[2] += delta[2]
-        travelled = max(float(delta[0]), 0.0)
         self.distance += travelled
         if self.centerline is not None:
             self._progress += travelled

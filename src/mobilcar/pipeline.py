@@ -311,6 +311,12 @@ class FrameReader(threading.Thread):
                 t = time.monotonic() - self.t0
                 c = self.pipe.crop(frame)          # resize + fixed crop
                 self.write_original(c.frame)
+                hook = getattr(self.pipe, "on_camera_frame", None)   # every camera frame (the live odometry)
+                if hook is not None:
+                    try:
+                        hook(c, t)
+                    except Exception as exc:       # a display add-on must never stop the reader
+                        print(f"on_camera_frame: {exc!r}")
                 frozen = False
                 if self.frozen is not None:
                     frozen = self.frozen.update(c.frame, moving=bool(self.is_moving()))

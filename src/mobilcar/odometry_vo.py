@@ -288,7 +288,7 @@ class TravelVO(TravelEstimate):
         return step
 
 
-VARIANTS = ("params", "band", "fisheye", "improved", "epipolar")
+VARIANTS = ("params", "band", "fisheye", "improved", "epipolar", "arc")
 
 
 def install(learner, variant: str) -> None:
@@ -297,6 +297,9 @@ def install(learner, variant: str) -> None:
     band     = + forward travel read 15-30 cm ahead only (the near band undercounts: 68 %)
     fisheye  = + one fisheye camera for the room and the ground (no fitted room gain 1.19)
     improved = + camera only: no command model for missing frames, reverse kept, no travel while standing
+    arc      = improved + each frame's step along an arc about the rear axle (RoomMap.arc_motion), not a straight
+               line then a turn (research/vo-arc, ChatGPT). Run 12:49 vs the phone: final drift 5.72 -> 5.59 %,
+               2 m drift 5.99 -> 5.78 %, 1 m 7.41 -> 7.48 % (in every window the long range is a little better)
     epipolar = improved + the yaw corrected for the parallax of the car's own motion (TESTED, NOT USED: on the real
                runs it over-corrects, -10.6 deg a lap against +4.1 without it; the frame-to-frame baseline of
                0.7 cm is too short for the room's 1-3 m)"""
@@ -313,7 +316,7 @@ def install(learner, variant: str) -> None:
         def project(points, width=640):
             return base_project(points) + np.array([shift, 0.0])
     else:
-        cam = FisheyeCamera(h, cf, f_scale=focal_scale() if variant in ("improved", "epipolar") else 1.0)
+        cam = FisheyeCamera(h, cf, f_scale=focal_scale() if variant in ("improved", "epipolar", "arc") else 1.0)
         learner.vo_camera = cam
 
         def project(points, width=640):
@@ -330,3 +333,5 @@ def install(learner, variant: str) -> None:
     if level >= 3:
         learner.travel = TravelVO()
         learner.forward.zero_still = True
+    if variant == "arc":
+        learner.arc_motion = True

@@ -164,14 +164,56 @@ branch; it can be tried again when there is a ground truth finer than the method
 `telemetry.csv`. With reverse on (manual driving of the real car), the recorder now keeps the sign:
 `RaceRecorder(signed_speed=...)`, set by the web session from `allow_reverse`. Races still log 0-100.
 
-## Live in the app (the city app's map card)
-`go.py city` (and `go.py city-try` on a recording) now runs both maps live, display only (`tools/odometry_live.py`):
-Haim's original room map and the same map with the improved odometry, each in a thread of its own, pure dead
-reckoning (no lap closure, no board scaling). In the map card: **City / Haim / Improved / Both** and
-**Reset map**. Under the map: speed, turn rate, heading, distance, position and confidence (the share of the last
-second's frames where both the heading and the forward travel were measured) for both. A busy tracker skips the
-frame (counted as "skipped"), so the drive never waits; no command depends on it. On the 12:49 replay at its own
-pace: 0 frames skipped. `tools/pink30/drive.py --no-odometry` turns it off; `--odometry` shows it without `--city`.
+## Live in the app (the city app's map card), version 2 (2026-12-30 evening)
+`go.py city` (and `go.py city-try`): the map card has **City / Live Odometry** and **Reset map**. One map only
+(the comparison Haim / Improved / Both was removed from the app; the research variants stay in the code).
+
+**Why the driving got worse in run 14:46, and the fix.** As two threads in the drive's own process the two maps
+shared Python's lock (GIL) with the drive loop: the drive's step went from 49 ms (09:49) to 63 ms (p95 69 -> 128 ms),
+the lane enhancer from ~9 to 20 ms, 47 % of the frames processed, the lane LOST 70 % of the time. On a replay at
+25 fps: no map 38 ms, one map 40 ms, two maps 43-47 ms (p95 up to 75). Now the odometry runs in a **process of its
+own, at low priority**, fed through shared memory, and draws its own map: on the same replay the step is the same
+as with no map (57-58 vs 58-62 ms on that machine state), 399/400 frames measured. Run 15:09 (with it): LOST 0 %,
+enhancer 13 ms.
+
+**Every camera frame.** The odometry now gets every frame from the camera reader (`FrameReader` calls the
+pipeline's optional `on_camera_frame`), not only the frames the drive had time for. Run 15:09, heading against the
+camera's own returns to the same view (2, 3, 4 and 8 laps by distance):
+| frames the odometry got | heading error per lap |
+|---|---|
+| the 47 % the drive processed (as before) | +21 to +34° |
+| every frame | +6.8 to +8.1° (goal < 18°) |
+While standing (2 s in that run) the heading moved 0.2°, so people moving in the room do not turn the map while the
+car stands; on the 12:49 run the left and right halves of the room agree to 0.16° a frame (p90 0.39°).
+
+**Lap learning and visual localization (Haim's, now on).** First lap: the path is learned and closes only at a
+visual return (whole-image SIFT match to a keyframe of that lap, inliers >= 28); then a bank of visual landmarks
+(~every 35 cm) re-anchors the car on the learned lap. No board scaling, no forced closure. The RAW odometry (the
+same frame-by-frame steps, never corrected) is kept apart: the speed, turn rate, frame turn and distance come from
+it (no jumps), the app shows its gap to the localized map ("Raw drift"), and `odometry_raw.csv` (raw + map, per
+frame) is saved in the run folder. A fix moves the drawn car over 0.5 s (the map's own pose moves at once).
+Run 12:49 against the phone (`tools/odometry_loop.py`):
+| | final drift | position error after the lap is learned, median / p90 / end | heading error, median / end | heading after a real 360°, median |
+|---|---|---|---|---|
+| raw odometry | 5.59 % | 22.0 / 32.2 / 35.4 cm | 17.0 / 26.3° | 6.8° |
+| localized map | **1.91 %** | **7.7 / 18.1 / 12.1 cm** | **9.8 / 18.0°** | **3.4°** |
+The localized map has jumps (up to 27 cm in one fix; 50 cm drift p90 37 %): local segments are worse, the whole
+lap is much better. The lap learned: 2.71 m (12:49) and 2.30 m (15:09), against about 2.4-2.5 m (camera returns:
+2.386 m a lap in 15:09).
+
+**The arc step** (research/vo-arc): each frame's step as an arc about the rear axle (`RoomMap.arc_motion`, on for
+the live map, variant "arc"). Phone run 12:49: final drift 5.72 -> 5.59 %, 2 m 5.99 -> 5.78 %, 1 m 7.41 -> 7.48 %,
+50 cm 9.81 -> 10.01 %. A small gain at long range in every window, the correct kinematics; kept. The ground yaw
+fusion of that branch was mixed (worst lap 42.6 -> 44.2°): not used.
+
+**The speed.** Against the phone (12:49): median 19.9 cm/s true, 20.1 measured (+1 %). Run 15:09 at motor command
+10-14.5 %: median 18-19 cm/s, p90 24-27 cm/s; the camera's lap returns every ~12 s on a ~2.4 m lap agree
+(about 20 cm/s). 29 cm/s at 13 % is a short peak (the car speeds up after a stop or in a straight), not the usual
+speed; the command percent is not a speed.
+
+**In the app now:** speedometer (cm/s from the camera; D / R / P; "n/a" when not measured), heading dial from the
+start, turn rate, the frame's turn, total turn, steering (estimated from the turn and speed, wheelbase 4.4 cm),
+turn radius, distance, position, map state (learning / lap, fixes), raw drift, the stop reason, confidence.
 
 ## How to run
 ```
@@ -184,8 +226,8 @@ pace: 0 frames skipped. `tools/pink30/drive.py --no-odometry` turns it off; `--o
 Tests: `tests/test_odometry_vo.py`, `tests/test_odometry_audit.py`, `simulator/app/tests/test_recorder.py`.
 
 ## Next
-1. Done: the live map in the app (above). Next: watch it on the car, and check the lap length on a run with a
-   phone video (247.5 cm is a check, never a value to tune to).
+1. Done: the live map in the app with lap learning and visual localization (above). Next: the lap length on a run
+   with a phone video (247.5 cm is a check, never a value to tune to), and smaller jumps at the fixes.
 2. More ground truth. The original phone files (the stickers then give the exact rear axle and heading), and
    phone videos of the manual tests (straight, reverse, circles). With one 30 s run, a calibration/test split
    is thin.

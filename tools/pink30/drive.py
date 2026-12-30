@@ -78,15 +78,17 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
         obstacles: bool = False,
         go_around: bool = False,
         city_view=None,
-        odometry: bool = False,
+        odometry=None,
     ):
         self._base_pipe = base_pipe
-        # 2026-12-30 (odometry-vo): Haim's room map and the improved visual odometry, live in the city app's map
-        # card. Display only: two background threads read the camera frames; no command depends on them.
+        # 2026-12-30 (odometry-vo): Live Odometry in the city app's map card (odometry = the config path).
+        # Display only, in a low-priority process of its own (as threads it slowed the drive loop); no command
+        # depends on it.
         self.odometry = None
+        self._camera_feed = False
         if odometry:
             from tools.odometry_live import OdometryLive, OdometryMapView
-            self.odometry = OdometryLive(base_pipe)
+            self.odometry = OdometryLive(str(odometry))
             if city_app is not None:
                 city_app.show_odometry(OdometryMapView(self.odometry, city_view))
         # final project (--obstacles): any object on the road in front of the car -> stop, back up, go around
@@ -258,10 +260,14 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                                   (self.city_reason or (av.reason if av is not None else "")),
                                   av.plan if av is not None else None, yaw=yaw)
 
-        # 2b) Feed the display-only odometry (background threads; a busy tracker skips the frame)
+        # 2b) The display-only odometry. Live it gets EVERY camera frame from the reader (on_camera_frame);
+        # here only the lane cue and the command. Offline (no reader) the processed frames are sent from here.
         if self.odometry is not None:
             sp = float(res.command.speed) if self.replay_speed is None else self.replay_speed
-            self.odometry.submit(res, orig_frame, t, float(res.command.wheel), sp)
+            if self._camera_feed:
+                self.odometry.note(res, float(res.command.wheel), sp)
+            else:
+                self.odometry.submit(res, orig_frame, t, float(res.command.wheel), sp)
 
         # 3) Feed display-only Map 19 (runs in background thread in live mode; zero steering effect)
         if self.mapped is not None:
@@ -629,10 +635,17 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                             cv2.FONT_HERSHEY_SIMPLEX, 0.36, (255, 255, 255), 1, cv2.LINE_AA)
         return out
 
+    def on_camera_frame(self, cropped, t: float) -> None:
+        """The live reader thread, for every camera frame (2026-12-30): the odometry measures every frame, not only
+        the ones the drive had time for (run 15:09, 47 % processed: heading +21..34 deg a lap, all frames +7.5)."""
+        if self.odometry is not None:
+            self._camera_feed = True
+            self.odometry.submit_frame(cropped.frame, t)
+
     def close_and_save(self, folder: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         if self.odometry is not None:
-            self.odometry.close()
+            self.odometry.close(save_to=folder)              # odometry_raw.csv: raw odometry + localized map
         if self.mapped is not None:
             if self.threaded_map:
                 self.mapped.close()
@@ -699,7 +712,7 @@ def run_offline(
         obstacles=obstacles,
         go_around=go_around,
         city_view=city_view,
-        odometry=odometry,
+        odometry=cfg_path if odometry else None,
     )
     if city_script:
         d30.city_script = sorted(city_script)
@@ -727,9 +740,13 @@ def run_offline(
             break
         if rows:
             if idx not in rows or rows[idx][1] != 1:
+                if idx in rows and d30.odometry is not None:     # as live: the odometry sees every camera frame
+                    d30.on_camera_frame(d30._base_pipe.crop(frame), rows[idx][0])
                 idx += 1
                 continue
             t = rows[idx][0]
+            if d30.odometry is not None:
+                d30.on_camera_frame(d30._base_pipe.crop(frame), t)
             d30.replay_speed = rows[idx][2]
         else:
             t = idx / fps
@@ -786,7 +803,7 @@ def main() -> None:
                          "before it (a short brake) and wait until it is taken away (mobilcar/avoid.py); turns "
                          "reverse on (asg_reverse_max 30) for the brake")
     ap.add_argument("--no-odometry", action="store_true",
-                    help="with --city: no live odometry in the app's map card (Haim's map vs the improved one)")
+                    help="with --city: no Live Odometry in the app's map card")
     ap.add_argument("--odometry", action="store_true",
                     help="the live odometry in the app even without --city (the app opens with the odometry map only)")
     ap.add_argument("--go-around", action="store_true",
@@ -865,7 +882,7 @@ def main() -> None:
         obstacles=args.obstacles,
         go_around=args.go_around,
         city_view=city_view,
-        odometry=odometry,
+        odometry=args.config if odometry else None,
     )
 
     orig_factory = asg_engine.make_pipeline

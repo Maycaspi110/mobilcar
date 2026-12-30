@@ -138,10 +138,16 @@ PAGE = """<!DOCTYPE html>
  .chip.wait{box-shadow:0 0 14px rgba(245,165,36,.35)}
  main.novideo{grid-template-columns:minmax(0,1fr) 380px;max-width:1500px;margin:0 auto}
  main.novideo #mapImg{max-height:80vh}
- .odoT{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px;font-variant-numeric:tabular-nums}
- .odoT th,.odoT td{padding:5px 8px;text-align:right;border-bottom:1px solid rgba(96,165,250,.12)}
- .odoT td:first-child,.odoT th:first-child{text-align:left;color:var(--faint)}
- .odoT th.h{color:#f5a524} .odoT th.i{color:#38bdf8}
+ .dash{display:grid;grid-template-columns:minmax(150px,1.15fr) minmax(120px,.9fr) minmax(170px,1.2fr);gap:12px;
+  align-items:center;margin-top:12px}
+ .gauge{text-align:center} .gauge svg{width:100%;max-width:230px;display:block;margin:0 auto}
+ .gl{color:var(--faint);font-size:11px;letter-spacing:.4px;text-transform:uppercase;margin-top:2px}
+ .read{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:13px;font-variant-numeric:tabular-nums}
+ .read span{color:var(--faint)} .read b{text-align:right;font-weight:600;color:#e6f1ff}
+ .read b.na{color:#64748b;font-weight:400} .read em{font-style:normal;font-size:10px;color:#7dd3fc;margin-left:4px}
+ .cbar{height:6px;border-radius:4px;background:rgba(56,189,248,.12);overflow:hidden;margin-top:3px}
+ .cbar i{display:block;height:100%;background:linear-gradient(90deg,#38bdf8,#a78bfa);width:0}
+ @media (max-width:700px){.dash{grid-template-columns:1fr 1fr}.read{grid-column:1/3}}
  ::-webkit-scrollbar{width:8px} ::-webkit-scrollbar-thumb{background:rgba(56,189,248,.3);border-radius:8px}
 </style></head><body>
 <canvas id="bg"></canvas>
@@ -168,13 +174,42 @@ PAGE = """<!DOCTYPE html>
  <section class="panel" id="mapCard">
   <div class="ph"><h2 id="mapTitle">The city from above</h2><button class="ghost" id="b_flip" onclick="flip()">Direction &#8634;</button></div>
   <div class="pb odo" id="odoBar" style="display:none;padding-bottom:0"><div class="row">
-   <button id="m_city" onclick="odoMode('city')">City</button><button id="m_haim" onclick="odoMode('haim')">Haim</button>
-   <button id="m_improved" onclick="odoMode('improved')">Improved</button><button id="m_both" onclick="odoMode('both')">Both</button>
-   <button class="danger" onclick="odoReset()">Reset map &#8634;</button></div></div>
+   <button id="m_city" onclick="odoMode('city')">City</button><button id="m_odometry" onclick="odoMode('odometry')">Live Odometry</button>
+   <button class="danger" id="b_odoReset" onclick="odoReset()">Reset map &#8634;</button></div></div>
   <div class="media"><img id="mapImg" alt="city map" onclick="place(event)"></div>
   <div class="pb" style="padding-top:0"><div class="hint" id="mapHint">Finding where the car is: it learns from the car's turns (drive a little).</div>
-   <table class="odoT" id="odoT" style="display:none"><thead><tr><th></th><th class="h">Haim</th><th class="i">Improved</th></tr></thead>
-    <tbody id="odoRows"></tbody></table></div></section>
+   <div class="dash" id="odoDash" style="display:none">
+    <div class="gauge"><svg viewBox="0 0 200 150" id="spd">
+     <path id="spdArc" fill="none" stroke="rgba(56,189,248,.18)" stroke-width="10" stroke-linecap="round"/>
+     <path id="spdVal" fill="none" stroke="#38bdf8" stroke-width="10" stroke-linecap="round"/>
+     <g id="spdTicks"></g>
+     <line id="spdNeedle" x1="100" y1="100" x2="100" y2="34" stroke="#e6f1ff" stroke-width="3" stroke-linecap="round"/>
+     <circle cx="100" cy="100" r="6" fill="#e6f1ff"/>
+     <text id="spdNum" x="100" y="128" text-anchor="middle" font-size="22" font-weight="700" fill="#e6f1ff">--</text>
+     <text x="100" y="143" text-anchor="middle" font-size="10" fill="#7dd3fc">cm/s</text>
+     <text id="spdGear" x="160" y="132" text-anchor="middle" font-size="18" font-weight="700" fill="#64748b">-</text>
+    </svg><div class="gl">Speed &middot; measured by the camera</div></div>
+    <div class="gauge"><svg viewBox="0 0 140 140" id="hdg">
+     <circle cx="70" cy="70" r="58" fill="rgba(2,6,16,.6)" stroke="rgba(56,189,248,.35)" stroke-width="2"/>
+     <g id="hdgTicks"></g>
+     <text x="70" y="24" text-anchor="middle" font-size="9" fill="#7dd3fc">START</text>
+     <g id="hdgArrow"><path d="M70 22 L80 52 L70 46 L60 52 Z" fill="#64c6ff"/><line x1="70" y1="46" x2="70" y2="96" stroke="#64c6ff" stroke-width="3"/></g>
+     <text id="hdgNum" x="70" y="88" text-anchor="middle" font-size="18" font-weight="700" fill="#e6f1ff">0&#176;</text>
+    </svg><div class="gl">Heading &middot; from the start</div></div>
+    <div class="read">
+     <span>Turn rate</span><b id="r_rate">-</b>
+     <span>&Delta;&theta; per frame</span><b id="r_dth">-</b>
+     <span>Turned in all</span><b id="r_yaw">-</b>
+     <span>Steering</span><b id="r_steer">-</b>
+     <span>Turn radius</span><b id="r_radius">-</b>
+     <span>Distance</span><b id="r_dist">-</b>
+     <span>Position</span><b id="r_pos">-</b>
+     <span>Map</span><b id="r_phase">-</b>
+     <span>Raw drift</span><b id="r_gap">-</b>
+     <span>Stopped for</span><b id="r_stop">-</b>
+     <span>Confidence</span><b id="r_conf">-</b>
+     <span></span><div class="cbar"><i id="r_cbar"></i></div>
+    </div></div></div></section>
  <aside class="side">
   <section class="panel"><div class="ph"><h2>Traffic light</h2><span class="sub" id="lightMode">manual</span></div><div class="pb">
    <div class="tl"><div class="housing"><div class="lamp red" id="l_red"></div><div class="lamp yellow" id="l_yellow"></div>
@@ -254,32 +289,76 @@ async function cmd(c){ try{ await fetch('/city/'+c,{method:'POST'}); }catch(e){}
 async function place(e){ const r=e.target.getBoundingClientRect();
   try{ await fetch('/place?x='+((e.clientX-r.left)/r.width)+'&y='+((e.clientY-r.top)/r.height),{method:'POST'}); }catch(err){} }
 async function flip(){ try{ await fetch('/flip',{method:'POST'}); }catch(e){} }
-let ODO = null;
+let ODO = null, CAR = null;
 async function odoMode(m){ try{ await fetch('/odo/mode/'+m,{method:'POST'}); }catch(e){} ODO = m; odoPoll(); }
-async function odoReset(){ if(!confirm('Reset the odometry map? Both maps start again from where the car is now.')) return;
+async function odoReset(){ if(!confirm('Reset the odometry map? It starts again from where the car is now.')) return;
   try{ await fetch('/odo/reset',{method:'POST'}); }catch(e){} }
-const ODO_ROWS = [['Speed', r => r.speed_cm_s.toFixed(1)+' cm/s'], ['Turn rate', r => r.rate_deg_s.toFixed(0)+' &deg;/s'],
-  ['Heading', r => r.yaw_deg.toFixed(0)+' &deg;'], ['Distance', r => r.dist_cm.toFixed(0)+' cm'],
-  ['Position', r => (r.x*100).toFixed(0)+', '+(r.y*100).toFixed(0)+' cm'],
-  ['Confidence', r => Math.round(r.conf*100)+' %'+(r.dropped ? ' &middot; '+r.dropped+' skipped' : '')]];
+const VMAX = 60;                                  // the speedometer's scale, cm/s
+function gpt(v, r){ const a = (210 - 240 * Math.min(Math.max(v, 0), VMAX) / VMAX) * Math.PI / 180;
+  return [100 + r * Math.cos(a), 100 - r * Math.sin(a)]; }
+function garc(v0, v1, r){ const [x0,y0] = gpt(v0, r), [x1,y1] = gpt(v1, r);
+  const big = (240 * (v1 - v0) / VMAX) > 180 ? 1 : 0; return 'M'+x0+' '+y0+' A'+r+' '+r+' 0 '+big+' 1 '+x1+' '+y1; }
+(function(){ const NS = 'http://www.w3.org/2000/svg';
+  $('spdArc').setAttribute('d', garc(0, VMAX, 78));
+  for(let v = 0; v <= VMAX; v += 5){ const [x0,y0] = gpt(v, v % 10 ? 66 : 62), [x1,y1] = gpt(v, 70);
+    const l = document.createElementNS(NS,'line'); l.setAttribute('x1',x0); l.setAttribute('y1',y0); l.setAttribute('x2',x1);
+    l.setAttribute('y2',y1); l.setAttribute('stroke', v % 10 ? 'rgba(230,241,255,.35)' : '#e6f1ff'); l.setAttribute('stroke-width', v % 10 ? 1 : 2);
+    $('spdTicks').appendChild(l);
+    if(!(v % 20)){ const [tx,ty] = gpt(v, 50); const t = document.createElementNS(NS,'text'); t.setAttribute('x',tx);
+      t.setAttribute('y',ty+4); t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','10'); t.setAttribute('fill','#7dd3fc');
+      t.textContent = v; $('spdTicks').appendChild(t); } }
+  for(let a = 0; a < 360; a += 30){ const r = a * Math.PI / 180, l = document.createElementNS(NS,'line');
+    l.setAttribute('x1', 70 + 50*Math.sin(r)); l.setAttribute('y1', 70 - 50*Math.cos(r));
+    l.setAttribute('x2', 70 + 57*Math.sin(r)); l.setAttribute('y2', 70 - 57*Math.cos(r));
+    l.setAttribute('stroke', a % 90 ? 'rgba(230,241,255,.35)' : '#7dd3fc'); l.setAttribute('stroke-width', a % 90 ? 1 : 2);
+    $('hdgTicks').appendChild(l); } })();
+function num(v, d, unit){ return (v === null || v === undefined) ? null : (v >= 0 && d !== 'abs' ? '' : '') + v.toFixed(d === 'abs' ? 0 : d) + unit; }
+function put(id, txt, est){ const e = $(id); if(txt === null){ e.textContent = 'not available'; e.className = 'na'; }
+  else { e.innerHTML = txt + (est ? '<em>estimated</em>' : ''); e.className = ''; } }
+function dash(r){
+  const v = r.speed_cm_s, ok = v !== null && v !== undefined && r.ready;
+  const gear = !ok ? ['-', '#64748b'] : (r.motion === 'stop' ? ['P', '#ef4444'] : (r.motion === 'reverse' ? ['R', '#f5a524'] : ['D', '#22c55e']));
+  $('spdGear').textContent = gear[0]; $('spdGear').setAttribute('fill', gear[1]);
+  const col = !ok ? '#64748b' : (r.motion === 'reverse' ? '#f5a524' : '#38bdf8');
+  const a = Math.abs(ok ? v : 0);
+  $('spdVal').setAttribute('d', a > 0.3 ? garc(0, Math.min(a, VMAX), 78) : ''); $('spdVal').setAttribute('stroke', col);
+  const ang = 240 * Math.min(a, VMAX) / VMAX - 120;
+  $('spdNeedle').setAttribute('transform', 'rotate('+ang+' 100 100)'); $('spdNeedle').style.opacity = ok ? 1 : .25;
+  $('spdNum').textContent = ok ? (v < -0.05 ? '\u2212' : '') + a.toFixed(1) : 'n/a';
+  $('spdNum').setAttribute('fill', ok ? '#e6f1ff' : '#64748b');
+  $('hdgArrow').setAttribute('transform', 'rotate('+(-r.heading_deg)+' 70 70)');
+  $('hdgNum').innerHTML = (r.heading_deg > 0.5 ? '' : '') + Math.round(r.heading_deg) + '&#176;';
+  put('r_rate', r.rate_deg_s === null ? null : r.rate_deg_s.toFixed(0) + ' &#176;/s' + (Math.abs(r.rate_deg_s) >= 1 ? (r.rate_deg_s > 0 ? ' left' : ' right') : ''));
+  put('r_dth', r.dtheta_deg.toFixed(2) + ' &#176;');
+  put('r_yaw', r.yaw_deg.toFixed(0) + ' &#176;');
+  put('r_steer', r.steer_deg === null ? null : Math.abs(r.steer_deg).toFixed(0) + ' &#176; ' + (r.steer_deg >= 0 ? 'right' : 'left'), true);
+  put('r_radius', r.radius_cm === null ? (ok && r.motion === 'forward' ? 'straight' : null) : r.radius_cm.toFixed(0) + ' cm');
+  put('r_dist', r.dist_cm.toFixed(0) + ' cm');
+  put('r_phase', r.phase === 'localized' ? ('lap ' + (r.lap_cm||0).toFixed(0) + ' cm &middot; lap ' + (Math.floor(r.laps)+1) + ' &middot; ' + r.fixes + ' fixes by sight')
+      : 'learning the first lap');
+  put('r_gap', r.raw_gap_cm === null ? null : r.raw_gap_cm.toFixed(0) + ' cm, ' + r.raw_gap_deg.toFixed(0) + ' &#176;');
+  const c = CAR || {}, stopped = ok && r.motion === 'stop';
+  put('r_stop', !stopped ? '-' : (c.reason || c.state || 'stopped'));
+  put('r_pos', (r.x*100).toFixed(0) + ', ' + (r.y*100).toFixed(0) + ' cm');
+  put('r_conf', Math.round(r.conf*100) + ' %' + (r.dropped ? ' &middot; ' + r.dropped + ' skipped' : ''));
+  $('r_cbar').style.width = Math.round(r.conf*100) + '%';
+}
 async function odoPoll(){
  try{
   const o = await (await fetch('/odo')).json();
   $('odoBar').style.display = o.on ? '' : 'none';
   if(!o.on) return;
   ODO = o.mode;
-  for(const m of ['city','haim','improved','both']) $('m_'+m).classList.toggle('on', o.mode===m);
+  for(const m of ['city','odometry']) $('m_'+m).classList.toggle('on', o.mode===m);
   const city = o.mode === 'city';
-  $('odoT').style.display = city ? 'none' : '';
+  $('odoDash').style.display = city ? 'none' : '';
+  $('b_odoReset').style.display = city ? 'none' : '';
   $('b_flip').style.display = city ? '' : 'none';
-  $('mapTitle').textContent = city ? 'The city from above' : 'Odometry: the path the camera measured';
-  if(!city){
-   const h = o.maps.haim, i = o.maps.improved;
-   $('odoRows').innerHTML = ODO_ROWS.map(([n,f]) => '<tr><td>'+n+'</td><td>'+(h?f(h):'-')+'</td><td>'+(i?f(i):'-')+'</td></tr>').join('');
-  }
+  $('mapTitle').textContent = city ? 'The city from above' : 'Live Odometry';
+  if(!city) dash(o.r);
  }catch(e){}
 }
-setInterval(odoPoll, 250); odoPoll();
+setInterval(odoPoll, 200); odoPoll();
 document.addEventListener('keydown', e => {
   if(e.target.tagName==='INPUT') return;
   const k = {r:'red',y:'yellow',g:'green',a:'timer',p:'pedestrian',s:'slow',o:'obstacle',x:'reset',' ':'emergency',c:'oncoming',w:'crowd',b:'bike',l:'live'}[e.key.toLowerCase()];
@@ -290,7 +369,7 @@ const LCOL = {red:'var(--red)',yellow:'var(--amber)',green:'var(--green)'};
 function kind(st){ return /DRIV/.test(st) ? 'go' : (/STOP|LOST|BLOCK/.test(st) ? 'stop' : 'wait'); }
 async function poll(){
  try{
-  const s = await (await fetch('/status')).json();
+  const s = await (await fetch('/status')).json(); CAR = s.car;
   $('conn').innerHTML = '<span class="dot"></span>connected';
   $('source').textContent = s.source;
   $('videoCard').style.display = s.has_video ? '' : 'none';
@@ -298,7 +377,7 @@ async function poll(){
   $('b_fin').style.display = s.can_finish ? '' : 'none';
   if($('m_city')) $('m_city').style.display = s.has_city_map ? '' : 'none';
   $('mapHint').textContent = (s.odo_mode && s.odo_mode !== 'city')
-    ? 'Amber = the original map (Haim), blue = the improved odometry. Pure camera measurement: no lap correction, so the drift shows. Reset map starts both from where the car is now.'
+    ? 'Car camera only (no GPS, no outside camera). First lap: the path is learned; it closes only when the camera recognises a place it saw. Then the car is localized on the learned lap by sight. Raw drift = how far the uncorrected odometry is from that. Steering is estimated (wheelbase 4.4 cm).'
     : s.place ? ('The map follows the car (its turns, seen by the camera). Stop line in '
       + Math.round(s.place.stop_cm) + ' cm, zebra crossing in ' + Math.round(s.place.cross_cm) + ' cm. Click to correct.')
     : "Finding where the car is: it learns from the car's turns (drive a little). Click the map to help.";
@@ -377,8 +456,15 @@ class CityApp:
                 self._jpeg = buf.tobytes()
                 self._seq += 1
 
-    def publish_map(self, map_bgr: np.ndarray) -> None:
-        """The map from above (the simulator draws its own; with the car the app's thread draws it)."""
+    def publish_map(self, map_bgr) -> None:
+        """The map from above (the simulator draws its own; with the car the app's thread draws it).
+        JPEG bytes are passed on as they are (the Live Odometry map is drawn and encoded in its own process)."""
+        if isinstance(map_bgr, (bytes, bytearray)):
+            with self._lock:
+                if self._map_jpeg is not map_bgr:
+                    self._map_jpeg = bytes(map_bgr)
+                    self._map_seq += 1
+            return
         ok, buf = cv2.imencode(".jpg", map_bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
         if ok:
             with self._lock:
@@ -399,7 +485,7 @@ class CityApp:
         threading.Thread(target=loop, daemon=True, name="city-map").start()
 
     def show_odometry(self, view, fps: float = 8.0) -> None:
-        """The map card switches between the city and the odometry (Haim's map / the improved one / both)."""
+        """The map card switches between the city and the Live Odometry map."""
         self.odo_view = view
         if self.view is None:
             self.show_map(view, fps)
@@ -435,10 +521,10 @@ class CityApp:
 
         @app.get("/odo")
         def odo():
-            """The live odometry readings of both maps (speed, turn rate, heading, distance, confidence)."""
+            """The Live Odometry readings: speed, heading, turn rate, steering (estimated), distance, confidence."""
             if self.odo_view is None:
                 return {"on": False}
-            return {"on": True, "mode": self.odo_view.mode, "maps": self.odo_view.odo.status()}
+            return {"on": True, "mode": self.odo_view.mode, "r": self.odo_view.odo.status()}
 
         @app.post("/odo/mode/{mode}")
         def odo_mode(mode: str):
@@ -455,7 +541,7 @@ class CityApp:
             if self.odo_view is None:
                 raise HTTPException(404, "no odometry in this run")
             self.odo_view.reset()
-            self.city.log("Odometry map reset: both maps start again from here")
+            self.city.log("Odometry map reset: it starts again from here")
             return {"ok": True}
 
         @app.post("/finish")
