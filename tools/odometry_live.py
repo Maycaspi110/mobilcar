@@ -309,9 +309,11 @@ class OdometryCore:
         near = frac < self.VIS_WINDOW or frac > 1.0 - self.VIS_WINDOW
         sv = m.start_view
         rx, ry, ryaw = self.raw
+        # the frame's SIFT, shared with the map's own matching (31-12: one SIFT a frame, the same features)
+        feats_of = getattr(m, "_detect_sift", None) or (lambda f, _t: sv._detect(f))
         if self._vis_ref is None:
             if self._lap_start is not None and frac < 0.05:  # just crossed the start: this view is the reference
-                feats = sv._detect(frame)
+                feats = feats_of(frame, t)
                 if feats is not None:
                     self._vis_ref = feats
                     self._hand = False      # what happened before the first lap is not in any lap
@@ -326,7 +328,7 @@ class OdometryCore:
         self._vis_n += 1
         if self._vis_n % 2:                       # every second frame (SIFT is the costly part)
             return
-        match = sv.match_features(sv._detect(frame), self._vis_ref)
+        match = sv.match_features(feats_of(frame, t), self._vis_ref)
         inl, turn = (match if match is not None else (0, 0.0))
         if (inl >= self.VIS_MIN_INLIERS and abs(turn) <= self.VIS_MAX_TURN
                 and (peak is None or inl > peak[0])):     # the same place AND the same direction as the start view

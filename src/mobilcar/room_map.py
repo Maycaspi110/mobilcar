@@ -577,7 +577,7 @@ class RoomMap(Demo18Map):
         # Record rolling on-board keyframes so any clean 360 deg lap closes even if frame 0 was
         # obstructed (legs/people) or followed by an early spin/exit/freeze.
         if on_board and not off_lines and (not self._keyframes or self.distance - self._last_kf_dist >= self.KEYFRAME_STEP_M):
-            ref = self.start_view.ref if (not self._keyframes and self.anchor and self.distance < 0.08) else self.start_view._detect(frame)
+            ref = self.start_view.ref if (not self._keyframes and self.anchor and self.distance < 0.08) else self._detect_sift(frame, t)
             if ref is not None:
                 self._keyframes.append({
                     "ref": ref,
@@ -603,7 +603,10 @@ class RoomMap(Demo18Map):
         if not self._keyframes or t - self._match_at < 0.08:
             return
         self._match_at = t
-        current = self.start_view._detect(frame)
+        if self._learn_peak is None and not any(self._closure_candidate(kf) for kf in self._keyframes):
+            self.last_inliers = 0           # 31-12: nothing to match yet; the SIFT would be thrown away (same result)
+            return
+        current = self._detect_sift(frame, t)    # one SIFT a frame, shared (31-12)
         if current is None:
             self.last_inliers = 0
             return
@@ -628,13 +631,7 @@ class RoomMap(Demo18Map):
         best_hit = None
         max_inl = 0
         for kf in self._keyframes:
-            lap_dist = self.distance - kf["distance"]
-            if lap_dist < self.MIN_LAP_DIST_M or lap_dist > self.MAX_LAP_DIST_M:
-                continue
-            if self.off_board_s - kf["off_board_s"] >= self.MAX_OFF_BOARD_S:
-                continue
-            turns = (self.pose[2] - kf["pose"][2]) / (2 * math.pi)
-            if not (0.75 <= abs(turns) <= 1.25):
+            if not self._closure_candidate(kf):
                 continue
             match = self.start_view.match_features(current, kf["ref"])
             inl = match[0] if match else 0
@@ -647,6 +644,16 @@ class RoomMap(Demo18Map):
             inl, kf, img_turn = best_hit
             self._learn_peak = (inl, kf, self.pose.copy(), self.distance,
                                 len(self.observations), img_turn, t)
+
+    def _closure_candidate(self, kf: dict) -> bool:
+        """A keyframe the car may be returning to: ~one lap behind (distance and turn), on the board since."""
+        lap_dist = self.distance - kf["distance"]
+        if lap_dist < self.MIN_LAP_DIST_M or lap_dist > self.MAX_LAP_DIST_M:
+            return False
+        if self.off_board_s - kf["off_board_s"] >= self.MAX_OFF_BOARD_S:
+            return False
+        turns = (self.pose[2] - kf["pose"][2]) / (2 * math.pi)
+        return 0.75 <= abs(turns) <= 1.25
 
     def _try_close_keyframe(self, kf: dict, est_pose: np.ndarray, est_dist: float,
                             est_obs: int, img_turn: float, t_best: float) -> None:
