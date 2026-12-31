@@ -67,6 +67,7 @@ class CityState:
         self.obstacle = False           # the simulator's "place an obstacle" button (the real car uses its camera)
         self.source = "live car"        # what drives: "live car", "replay" or "simulator" (shown on the page)
         self.last = {"wheel": 50.0, "speed": 0.0, "state": "", "reason": "", "light": GREEN}
+        self.metrics: dict = {}         # the drive's measured readings for the app (obstacle, state, lane deviation)
         self.events: deque = deque(maxlen=40)   # (clock time, text): the page's event log
         self._t_start = clock()
         self.places = False             # the drive knows where on the map the car is (fixed places)
@@ -257,6 +258,12 @@ class CityState:
             return None
         return 1.0 - (self.oncoming_until - now) / self.cfg.oncoming_s
 
+    def set_metrics(self, metrics: dict) -> None:
+        """The drive's readings this frame, shown in the app as they are (31-12): obstacle_cm (from the front
+        bumper, None = none), obstacle_est, drive_state, drive_reason, no_bypass_reason, lane_dev_cm (None = n/a)."""
+        with self._lock:
+            self.metrics = dict(metrics)
+
     def status(self) -> dict:
         now = self.clock()
         with self._lock:
@@ -275,5 +282,6 @@ class CityState:
                 "obstacle": self.obstacle,
                 "source": self.source,
                 "car": dict(self.last),
+                "metrics": dict(self.metrics),
                 "events": list(self.events)[-14:][::-1],
             }

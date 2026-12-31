@@ -138,6 +138,7 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                 self.mapped.close()
 
         self.rows: list[tuple] = []
+        self.metric_rows: list[tuple] = []      # drive_metrics.csv: lane deviation, obstacle, driving state
         self.last = None
 
     def _active_speed_cap(self, t: float) -> float | None:
@@ -292,6 +293,9 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                 self.mapped._publish()
                 self.mapped.issued(t, float(res.command.wheel), float(res.command.speed))
 
+        # 2f) What the app shows and the run report reads (31-12): measured, never a command
+        self._metrics(res, t, enh.det_frame.shape[1])
+
         curve_src = res.curve.source if res.curve is not None else "off"
         self.rows.append((
             round(t, 4),
@@ -312,6 +316,29 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             self.render_result(res)
         self.last = res
         return res
+
+    def _metrics(self, res, t: float, width: int) -> None:
+        from mobilcar.drive_state import driving_state
+        from mobilcar.lane_metrics import lane_deviation_cm
+        try:
+            dev = lane_deviation_cm(getattr(res, "lane_points", None), res.command.state, float(res.confidence),
+                                    width)
+        except Exception:                                    # a reading must never stop the car
+            dev = None
+        av = self.avoider
+        label, why = driving_state(res.command.state, float(res.command.speed), self.city_reason, av)
+        m = {"lane_dev_cm": None if dev is None else round(dev, 1),
+             "obstacle_cm": None if av is None or av.obstacle_cm is None else round(av.obstacle_cm, 1),
+             "obstacle_est": bool(av is not None and av.obstacle_est),
+             "drive_state": label, "drive_reason": why,
+             "no_bypass_reason": av.block_reason if av is not None and av.state in ("HOLD", "BLOCKED") else "",
+             "bypass": av.plan.text() if av is not None and av.state == "BYPASS" and av.plan is not None else ""}
+        self.metric_rows.append((round(t, 3), m["lane_dev_cm"], m["obstacle_cm"], int(m["obstacle_est"]), label,
+                                 av.state if av is not None else "", why, m["no_bypass_reason"],
+                                 round(float(res.command.wheel), 1), round(float(res.command.speed), 1)))
+        city = self.city if self.city is not None else (self.city_app.city if self.city_app is not None else None)
+        if city is not None:
+            city.set_metrics(m)
 
     def render_result(self, res) -> None:
         self._base_pipe.render_result(res)
@@ -667,6 +694,11 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                 "board_frac", "ref_r", "enh_ms", "wheel", "speed",
             ])
             w.writerows(self.rows)
+        with (folder / "drive_metrics.csv").open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["time", "lane_dev_cm", "obstacle_cm", "obstacle_est", "drive_state", "avoider_state",
+                        "reason", "no_bypass_reason", "wheel", "speed"])
+            w.writerows(self.metric_rows)
 
 
 def _install_demo9(cfg_path: Path) -> None:

@@ -265,6 +265,12 @@ PAGE = """<!DOCTYPE html>
     <div class="mute">Speed</div><div class="bar"><div class="fill" id="sFill" style="left:0"></div></div><div class="val" id="sVal">-</div>
    </div>
    <div class="state"><span class="chip idle" id="chip">-</span><span id="reason">-</span></div>
+   <div class="read" id="drv" style="margin-top:12px">
+    <span>Obstacle distance</span><b id="m_obs">-</b>
+    <span>Driving state</span><b id="m_state">-</b>
+    <span>Lane deviation</span><b id="m_dev">-</b>
+    <span id="m_nobL" style="display:none">Not going round</span><b id="m_nob" style="display:none">-</b>
+   </div>
   </div></section>
   <section class="panel"><div class="ph"><h2>Event log</h2></div><div class="pb" style="padding-top:6px;padding-bottom:6px"><ul id="log"></ul></div></section>
  </aside>
@@ -441,6 +447,16 @@ async function poll(){
   if(c.reason && /going round/i.test(c.reason)) st = 'GOING ROUND';
   for(const id of ['chip','hChip']){ $(id).textContent = st; $(id).className = 'chip '+kind(st); }
   $('reason').textContent = c.reason ? cap(c.reason) : (c.state==='HOLD' ? 'Line not seen: holding the last decision' : (c.state==='LOST' ? 'Line lost' : 'Following the lane'));
+  const m = s.metrics || {};
+  put('m_obs', m.obstacle_cm === null || m.obstacle_cm === undefined ? 'none in the path'
+      : m.obstacle_cm.toFixed(1) + ' cm from the bumper', m.obstacle_est);
+  put('m_state', m.drive_state ? m.drive_state + (m.drive_reason ? ' &middot; ' + cap(m.drive_reason) : '') : null);
+  put('m_dev', m.lane_dev_cm === null || m.lane_dev_cm === undefined ? 'n/a'
+      : (m.lane_dev_cm > 0 ? '+' : (m.lane_dev_cm < 0 ? '\u2212' : '')) + Math.abs(m.lane_dev_cm).toFixed(1) + ' cm'
+        + (Math.abs(m.lane_dev_cm) >= 0.5 ? (m.lane_dev_cm > 0 ? ' right of centre' : ' left of centre') : ' centred'));
+  const nob = m.no_bypass_reason || '';
+  $('m_nobL').style.display = nob ? '' : 'none'; $('m_nob').style.display = nob ? '' : 'none';
+  if(nob) put('m_nob', cap(nob));
   $('log').innerHTML = s.events.map(e => '<li><span>'+e[0].toFixed(1)+'s</span>'+e[1]+'</li>').join('');
  }catch(e){ $('conn').innerHTML = '<span class="dot" style="background:var(--red)"></span>not connected'; }
 }
