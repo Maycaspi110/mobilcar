@@ -957,6 +957,22 @@ def main() -> None:
         if run_folder is not None:
             d30.close_and_save(run_folder)
             print(f"Demo 30 detection log & map saved in {run_folder}")
+            _report_after_drive(Path(run_folder))
+
+
+def _report_after_drive(folder: Path) -> None:
+    """31-12: report.html in the run folder, made after the drive (Finish Drive) by a separate, low-priority
+    process: the drive is over, and nothing here can slow or stop it."""
+    import subprocess
+    try:
+        flags = 0
+        if sys.platform == "win32":
+            flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
+        subprocess.Popen([sys.executable, str(ROOT / "tools" / "run_report_html.py"), str(folder)],
+                         creationflags=flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"Run report: {folder / 'report.html'} (ready in a few seconds)")
+    except Exception as e:                                   # a report must never break the end of a run
+        print(f"Run report not made: {e}")
 
 
 if __name__ == "__main__":
