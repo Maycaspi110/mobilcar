@@ -18,12 +18,21 @@ NEAR_CM = BoardObstacleDetector().ground_cm(160, BoardObstacleDetector.NEAR_ROW)
 
 def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, r_factor=1.0, go_around=True,
         fps=25.0, seconds=14.0, cfg: AvoidConfig | None = None, road: tuple[float, float] | None = None,
-        back_delay=0.0, fwd_delay=0.0, motion: bool = False):
+        back_delay=0.0, fwd_delay=0.0, motion: bool = False, heading: bool = True, heading_noise_deg: float = 0.12, heading_scale: float = 1.037,
+        seed: int = 1, model_latency: float = 0.3):
     """road = (left, right): the track's solid lines (y, cm), seen by the camera beside the object.
     back_delay / fwd_delay: the speed controller starts moving this long after it is told to (29-12: backing up
-    ~1.0-1.5 s on the real car); motion: the avoider gets the camera's "moving" (0.2 s late)."""
+    ~1.0-1.5 s on the real car); motion: the avoider gets the camera's "moving" (0.2 s late).
+    heading: the avoider gets the car's turn measured from the room (as the drive's RoomHeading), as late as the
+    picture, heading_scale too large (the drive's RoomHeading: +13.4 deg a lap = 3.7 %, docs/ODOMETRY_VO.md) with
+    heading_noise_deg of noise a frame (0.12: the image's halves differ by 0.16 deg a frame, median, 12:49); the avoider is told the drive's delay model (model_latency,
+    the drive's 0.3 s; `latency` is the true one, so 0.5 tests a camera slower than the model)."""
+    import random
+    rng = random.Random(seed)
     c = cfg or AvoidConfig(go_around=go_around)
     av = ObstacleAvoider(c)
+    av.set_latency(model_latency)
+    psi_seen_prev = 0.0
     box = (obj_x, obj_x + obj_d, obj_y - obj_w / 2, obj_y + obj_w / 2)      # the real object, no margin
     x = y = psi = 0.0
     poses: deque = deque()
@@ -64,7 +73,11 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
         while len(moved) > 1 and moved[1][0] <= t - 0.2 + 1e-9:
             moved.popleft()
         mv = (moved[0][1] if moved else False) if motion else None
-        w, v = av.update(t, lane_w, 16.0, obs, front_blocked, mv)
+        turn = None
+        if heading:
+            turn = -(spsi - psi_seen_prev) * heading_scale + math.radians(rng.gauss(0.0, heading_noise_deg))  # + = left
+        psi_seen_prev = spsi
+        w, v = av.update(t, lane_w, 16.0, obs, front_blocked, mv, turn)
         av.wait_plan()
         out["states"].append(av.state)
         if av.plan is not None:
@@ -82,7 +95,9 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
         if (sign < 0 and t - sign_t < back_delay) or (sign > 0 and t - sign_t < fwd_delay):
             sp = 0.0                                   # the speed controller has not started yet
         moved.append((t, abs(sp) > 0.5))
-        trace.append((round(t, 2), av.state, round(w), round(v), round(x, 1), round(y, 1)))
+        trace.append((round(t, 2), av.state, round(w), round(v), round(x, 1), round(y, 1), round(math.degrees(psi), 1),
+                      None if av.psi_meas is None else round(math.degrees(av.psi_meas), 1),
+                      av.plan.steps[av.step_i].what if av.state == "BYPASS" and av.plan else ""))
         steer = (w - 50.0) / 50.0
         r = (c.r_right_cm if steer > 0 else c.r_left_cm) * r_factor
         k = steer / r
@@ -105,6 +120,7 @@ def run(obj_y=0.0, obj_x=60.0, obj_w=6.0, obj_d=5.0, v_factor=1.0, latency=0.4, 
         t += dt
     out["final"] = (round(x, 1), round(y, 1), round(math.degrees(psi), 1))
     out["plan"] = av.plan.text() if av.plan else out.get("plan_seen")
+    out["heading_ends"] = av.heading_ends
     return out
 
 

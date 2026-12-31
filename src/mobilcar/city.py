@@ -38,6 +38,12 @@ class CityConfig:
                                       # too little to see; it turns right as the car comes, holds, then back)
     bike_speed: float = 2.2           # a cyclist crosses this many times faster than a pedestrian
     live_every_s: tuple = (6.0, 12.0) # live city: the next event after this many seconds (random)
+    # 30-12: once stopped for a red light or a pedestrian it STAYS stopped until the light is green / the crossing
+    # is over, wherever the map now puts it (the distance to the line / zebra is the map's estimate, taken round
+    # the lap: a stop a little past it, or the estimate moving on while standing, read as "a lap away" and the car
+    # drove on through the crossing). After any stop it goes on gently: at most resume_speed for resume_s.
+    resume_s: float = 1.5
+    resume_speed: float = 13.0
 
 
 class CityState:
@@ -66,6 +72,8 @@ class CityState:
         self.places = False             # the drive knows where on the map the car is (fixed places)
         self.place = None
         self._last_reason = ""
+        self.held = ""                  # "red" / "pedestrian": stopped for it, until the light is green / it crossed
+        self._resume_until = 0.0        # after a stop: drive on gently until this clock time
 
     @staticmethod
     def _one(kind: str, off: float = 0.0, delay: float = 0.0, speed: float = 1.0, way: int = 1) -> dict:
@@ -138,6 +146,7 @@ class CityState:
                 self.light, self.timer, self.pedestrian_until, self.pedestrian_waiting = GREEN, False, 0.0, 0.0
                 self.oncoming_until, self.live = 0.0, False
                 self.slow_zone = self.emergency = self.obstacle = False
+                self.held = ""
                 text = "City reset"
             else:
                 raise ValueError(f"unknown city command: {cmd}")
@@ -170,14 +179,28 @@ class CityState:
                 self.pedestrian_until, self.cross_t0 = now + self._cross_s(), now
                 self.events.append((round(now - self._t_start, 1), "Crossing at the zebra"))
             reason = ""
-            red_here = self.light == RED and (place is None or place["stop_cm"] <= c.stop_at_cm)
-            ped_here = now < self.pedestrian_until and (place is None or place["cross_cm"] <= c.stop_at_cm)
+            crossing = now < self.pedestrian_until
+            if self.held == "red" and self.light != RED:
+                self.held = ""
+            if self.held == "pedestrian" and not crossing:
+                self.held = ""
+            red_here = self.light == RED and (self.held == "red" or place is None or place["stop_cm"] <= c.stop_at_cm)
+            ped_here = crossing and (self.held == "pedestrian" or place is None or place["cross_cm"] <= c.stop_at_cm)
+            stop = True
             if self.emergency:
                 speed, reason = 0.0, "emergency stop"
-            elif red_here:
-                speed, reason = 0.0, "red light" if place is None else "red light: stopped at the stop line"
-            elif ped_here:
+            elif ped_here:                                          # also on green: someone is on the zebra
+                self.held = "pedestrian"
                 speed, reason = 0.0, "pedestrian crossing"
+            elif red_here:
+                self.held = "red"
+                speed, reason = 0.0, "red light" if place is None else "red light: stopped at the stop line"
+            else:
+                stop = False
+            if stop:
+                self._resume_until = now + c.resume_s
+            elif now < self._resume_until and speed > c.resume_speed:
+                speed, reason = c.resume_speed, "driving on slowly"
             elif self.light == RED and place is not None and place["stop_cm"] < 80.0 and speed > c.yellow_speed:
                 speed, reason = c.yellow_speed, "red light ahead"
             else:

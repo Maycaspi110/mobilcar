@@ -202,15 +202,29 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
                     res.detection.source += "/floor"
                     self.floor_flips += 1
 
+        # the car's turn since the last frame, from the room (+ = left): the city map follows it, and going round
+        # ends its turning steps on it (31-12). Measured once a frame, only when something uses it.
+        yaw = None
+        av = self.avoider
+        if self.city_view is not None or (av is not None and av.cfg.go_around and av.cfg.heading_feedback
+                                          and av.state != "DRIVE"):
+            if self._room is None:
+                from mobilcar.room_map import RoomHeading
+                self._room = RoomHeading(top=165)
+            yaw = self._room.update(orig_frame)
+        elif self._room is not None:
+            self._room.gray = None            # frames skipped: the next measured turn starts afresh, no stale pair
+
         # 2e) Objects on the road (--obstacles): stop, back up (the last commands backwards), go around
         if self.avoider is not None:
             if self.avoider.state == "DRIVE":
                 self.obstacle_detector.wheel = float(res.command.wheel)   # the strip bends where it steers
             self.obstacle_list = self.obstacle_detector.detect(orig_frame)
             self._obs_size = orig_frame.shape[:2]
+            self.avoider.set_latency(self._base_pipe.latency_s())
             w0, v0 = float(res.command.wheel), float(res.command.speed)
             w, v = self.avoider.update(t, w0, v0, self.obstacle_list, self.obstacle_detector.front_blocked,
-                                       self.obstacle_detector.moving)
+                                       self.obstacle_detector.moving, yaw)
             if (w, v) != (w0, v0):
                 res.command.wheel, res.command.speed = float(w), float(v)
                 self._base_pipe._set_history(t, wheel=float(w), speed=float(v))
@@ -251,10 +265,6 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             if sp <= 5.0 and sp >= 0.0:
                 v_cm = 0.0
             av = self.avoider
-            if self._room is None:
-                from mobilcar.room_map import RoomHeading
-                self._room = RoomHeading(top=165)              # the car's turn from the room (the map follows it)
-            yaw = self._room.update(orig_frame)
             self.city_view.update(t, float(res.command.wheel), sp, v_cm, self.obstacle_list,
                                   av.state if av is not None else "DRIVE",
                                   (self.city_reason or (av.reason if av is not None else "")),

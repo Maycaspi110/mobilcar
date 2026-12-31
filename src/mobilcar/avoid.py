@@ -34,7 +34,12 @@ import numpy as np
 
 @dataclass
 class AvoidConfig:
-    confirm: int = 3            # frames in a row with a near object before stopping
+    confirm: int = 3            # frames with a near object before stopping ...
+    confirm_window: int = 5     # ... out of the last this many (30-12 18:05, 403-404 s: a shoe at the board's side was
+                                # near in 4 frames with misses between them, never 3 in a row: no stop. On the runs of
+                                # 28-12 .. 30-12 "3 of 5" adds that stop, one beside the earbuds case and one false one
+                                # at the board's edge (28-12 18:47, the car already at the edge); none on the laps
+                                # without objects (15:09, 15:56, 09:44))
     go_around: bool = False     # False: stop and wait until the object is taken away
     brake_s: float = 0.15       # STOP: this long reverse first = the speed controller's brake (0 = off)
     caution_frames: int = 2     # an object in the path further away, this many frames in a row ...
@@ -86,6 +91,26 @@ class AvoidConfig:
     safety_cm: float = 8.0      # going round, from "past it" on: something nearer than this in front = stop again,
     latency_s: float = 0.5      # ... once the step has run this long (the camera shows the past: ~0.3-0.5 s)
     history_s: float = 3.0
+    # 31-12: backing up only into space known to be free. The front camera cannot see behind; the only space known
+    # free is the stretch the car itself has just driven along (it was there a moment ago). A plan may back up at
+    # most that far, less this margin; with less room it plans without backing up, or it stays stopped.
+    rear_margin_cm: float = 3.0
+    rear_max_cm: float = 40.0   # never counted further back than this (things may have moved in since)
+    # 31-12: going round by the measured heading. The drive measures the car's turn from the room every frame
+    # (RoomHeading, the city map uses it too). A turning step ends when the heading reaches the plan's (predicted
+    # over the picture's delay), not after a time: a car slower / faster than assumed, or a step that started late,
+    # no longer leaves the heading off at the end of "straighten" (the sim: the way back crossed the far solid line).
+    # The way back in is planned again from where the car is (dead reckoning with the measured heading).
+    heading_feedback: bool = False  # 31-12, off: in the sim (144 cases x 3 seeds) an object that comes into view on
+                                    # the way fails 3 of 72 timed, 4-16 with the camera's turn; the turn helps only an
+                                    # object seen close from the start, and hurts when the delay is longer than assumed
+    heading_min_frac: float = 0.6   # a turning step runs at least this share of its planned time ...
+    heading_max_frac: float = 1.4   # ... and at most this share (the heading drifts with noise: it may correct a
+                                    # step, never run it far off its plan)
+    heading_lead_extra_s: float = 0.1   # the heading is predicted over the drive's delay model + this (the sim: a
+                                        # camera 0.2 s slower than the model then still keeps the car inside)
+    v_unknown_factor: float = 1.35  # stopping before the speed was measured on the way in: the car taken this much
+                                    # faster than assumed (the worst case; an object seen from the start, 30-12 sim)
 
 
 @dataclass
@@ -96,6 +121,7 @@ class Step:
     direction: int
     cm: float
     what: str
+    psi_end: float | None = None    # the planned heading at its end (rad, + = right); turning steps end on it
 
 
 @dataclass
@@ -176,9 +202,10 @@ def object_box(dist_cm: float, left_cm: float, right_cm: float, c: AvoidConfig,
 
 
 def plan_bypass(dist_cm: float, left_cm: float, right_cm: float, side: int, c: AvoidConfig,
-                road: tuple[float, float] | None = None) -> Plan | None:
+                road: tuple[float, float] | None = None, max_back: float = float("inf")) -> Plan | None:
     """The shortest manoeuvre of the shape above round the object on `side`, or None. road = (left, right) y of the
-    track's edges (cm, + = right): the body stays between them."""
+    track's edges (cm, + = right): the body stays between them. max_back: at most this many cm of backing up
+    (straight + turning), the space known to be free behind."""
     box = object_box(dist_cm, left_cm, right_cm, c, side)
     lim_l, lim_r = -c.max_side_cm, c.max_side_cm
     if road is not None:
@@ -199,17 +226,22 @@ def plan_bypass(dist_cm: float, left_cm: float, right_cm: float, side: int, c: A
     best, best_cost = None, float("inf")
     for b in np.arange(0.0, 25.1, 2.5):                     # back straight
         for cc in np.arange(0.0, 18.1, 3.0):                 # back with the wheels away from the side: the angle
+            if b + cc > max_back + 1e-9:
+                continue
             p0, hit, s0 = _drive((0.0, 0.0, 0.0), Step(0.0, -1, b, ""), c, box)
             p0, hit2, s1 = _drive(p0, Step(-side, -1, cc, ""), c, box)
             if hit or hit2 or not inside(s1):
                 continue
             for a in np.arange(2.0, 26.1, 1.0):              # out at full lock
-                steps = [Step(0.0, -1, float(b), "back"), Step(-float(side), -1, float(cc), "back, turning")]
+                steps = [Step(0.0, -1, float(b), "back", 0.0), Step(-float(side), -1, float(cc), "back, turning",
+                                                                    float(p0[2]))]
                 out = Step(float(side), 1, float(a), "out")
                 p1, h1, y1 = _drive(p0, out, c, box)
+                out.psi_end = float(p1[2])
                 # straighten: the heading back to 0 (the road's), on the other lock
                 straighten = Step(-float(side), 1, abs(p1[2]) * r_in, "straighten")
                 p2, h2, y2 = _drive(p1, straighten, c, box)
+                straighten.psi_end = float(p2[2])
                 if h1 or h2 or not inside(y1, y2) or abs(p2[1]) < 1.0:
                     continue
                 # past it: until the rear clears the box's far side, with room for turning back in
@@ -222,14 +254,17 @@ def plan_bypass(dist_cm: float, left_cm: float, right_cm: float, side: int, c: A
                 ang = math.acos(max(-1.0, 1.0 - shift / (r_in + r_out)))   # each arc: r (1 - cos ang)
                 back_in = Step(-float(side), 1, ang * r_in, "back in")
                 p4, h4, y4 = _drive(p3, back_in, c, box)
+                back_in.psi_end = float(p4[2])
                 level = Step(float(side), 1, ang * r_out, "level")
                 p5, h5, y5 = _drive(p4, level, c, box)
+                level.psi_end = float(p5[2])
                 if h4 or h5 or not inside(y4, y5):
                     continue
                 cost = 2.0 * b + 2.5 * cc + a + straighten.cm + back_in.cm + level.cm + 0.5 * past
                 if cost < best_cost:
                     best_cost = cost
-                    best = Plan(side, [s for s in steps + [out, straighten, Step(0.0, 1, past, "past it"),
+                    best = Plan(side, [s for s in steps + [out, straighten, Step(0.0, 1, past, "past it",
+                                                                                 float(p3[2])),
                                                            back_in, level] if s.cm > 0.05],
                                 float(b + cc), float(max(abs(v) for v in (*y1, *y2, *y3))), float(cost))
                 break                                        # a longer `a` only costs more
@@ -243,6 +278,7 @@ class ObstacleAvoider:
         self.state = "DRIVE"
         self.t0 = 0.0
         self.seen = 0               # frames in a row with a near object
+        self._near_hist: deque[bool] = deque(maxlen=self.cfg.confirm_window)   # near or not, the last frames
         self.clear = 0              # ... with nothing near in front
         self.tries = 0
         self.reason = ""
@@ -266,6 +302,23 @@ class ObstacleAvoider:
         self.looks: deque[tuple] = deque()   # (t, dist, left, right, road left, road right) while LOOK
         self.history: deque[tuple[float, float, float]] = deque()   # (t, wheel, speed) sent while driving
         self._planner: threading.Thread | None = None
+        self.driven_cm = 0.0                 # cm driven forward since the last reset: the space known free behind
+        self.free_behind_cm = 0.0            # ... as it was when the car stopped for the object
+        self.block_reason = ""               # why it does not go round (shown in the app)
+        self.obstacle_cm: float | None = None   # the object's distance from the front bumper (cm), None = none
+        self.obstacle_est = False               # ... estimated (its base is under the picture)
+        self._t_last: float | None = None
+        self.lat_pred = 0.3                  # the picture's delay the heading is predicted over (the drive's model)
+        self.psi_meas: float | None = None   # going round: the heading measured from the room since the start (rad,
+        self.est = (0.0, 0.0)                # + = right) and the car's place by it (x, y cm, dead reckoning)
+        self.heading_ends = 0                # steps ended by the heading (not by the time): for the tests / log
+        self._turn: float | None = None
+        self._turn_t: float | None = None
+
+    def set_latency(self, latency_s: float | None) -> None:
+        """The drive's delay model (s): the stop and the heading are predicted over it."""
+        if latency_s:
+            self.lat_pred = float(latency_s)
 
     def _enter(self, state: str, t: float) -> None:
         self.state, self.t0 = state, t
@@ -318,13 +371,30 @@ class ObstacleAvoider:
 
     # ---------------------------------------------------------------- every frame
     def update(self, t: float, wheel: float, speed: float, obstacles, front_blocked: bool = False,
-               moving: bool | None = None) -> tuple[float, float]:
+               moving: bool | None = None, turn: float | None = None) -> tuple[float, float]:
         """obstacles: this frame's BoardObstacle list (nearest first); moving: the camera sees the car move
-        (None = not known: steps are timed from when they are sent). Returns the (wheel, speed) to send."""
+        (None = not known: steps are timed from when they are sent); turn: the car's turn since the last frame,
+        measured from the room (rad, + = LEFT, mobilcar.room_map.RoomHeading; None = not measured). Returns the
+        (wheel, speed) to send."""
         c = self.cfg
+        self._turn = turn
         self.cam_moving = moving
+        frame_dt = 0.0 if self._t_last is None else max(0.0, min(0.2, t - self._t_last))
+        self._t_last = t
+        cam_front = c.front_cm - c.cam_x_cm                     # the camera is this far behind the bumper
+        if obstacles:
+            self.obstacle_cm, self.obstacle_est = max(0.0, obstacles[0].dist_cm - cam_front), False
+        elif self.state == "DRIVE" and self._near_seen is not None and self.moving:
+            d = self._near_seen[1] - self._v(min(speed, c.caution_speed)) * (t - self._near_seen[0])
+            self.obstacle_cm, self.obstacle_est = max(0.0, d - cam_front), True
+        elif self.state in ("STOP", "LOOK", "HOLD", "BLOCKED", "PLAN") and (front_blocked or self._stop_est):
+            est = self._stop_est if self._stop_est is not None else c.view_min_cm
+            self.obstacle_cm, self.obstacle_est = max(0.0, est - cam_front), True
+        else:
+            self.obstacle_cm, self.obstacle_est = None, False
         near = next((o for o in obstacles if o.near), None)
         self.seen = self.seen + 1 if near is not None else 0
+        self._near_hist.append(near is not None)
         if near is not None and self.state in ("DRIVE", "STOP", "LOOK"):
             rl, rr = getattr(near, "road_left_cm", -99.0), getattr(near, "road_right_cm", 99.0)
             if rl > -90 or rr < 90:                 # the track's edges beside it, kept for when it is under the bumper
@@ -336,7 +406,10 @@ class ObstacleAvoider:
         dt = t - self.t0
 
         if self.state == "DRIVE":
-            if near is not None and self.seen >= c.confirm:
+            if self.moving and self.history:
+                self.driven_cm = min(c.rear_max_cm + c.rear_margin_cm,
+                                     self.driven_cm + self._v(self.history[-1][2]) * frame_dt)
+            if near is not None and sum(self._near_hist) >= c.confirm:
                 self._near_seen = (t, near.dist_cm)
             if self._near_seen is not None and t - self._near_seen[0] > c.approach_hold_s:
                 self._near_seen = None
@@ -344,15 +417,18 @@ class ObstacleAvoider:
             if self._near_seen is not None:
                 self._measure_speed()                     # the speed from the way in, every frame (not assumed)
                 v = self._v(min(speed, c.caution_speed)) if self.moving else 0.0
+                v_stop = v * (1.0 if self.v_meas is not None else c.v_unknown_factor)
                 d_now = self._near_seen[1] - v * (t - self._near_seen[0])     # carried on under the picture
                 cam_front = c.front_cm - c.cam_x_cm
+                lead = max(c.stop_lead_s, self.lat_pred + 0.1)      # a slower camera: brake earlier
                 close = (not self.moving or front_blocked or
-                         d_now - v * c.stop_lead_s - c.stop_coast_cm <= cam_front + c.stop_gap_cm)
+                         d_now - v_stop * lead - c.stop_coast_cm <= cam_front + c.stop_gap_cm)
                 if close:
-                    self._stop_est = max(cam_front + 0.3, d_now - v * c.stop_lead_s - c.stop_coast_cm)
+                    self._stop_est = max(cam_front + 0.3, d_now - v_stop * lead - c.stop_coast_cm)
             if close:
                 self._near_seen = None
                 self._road_fresh = True
+                self.free_behind_cm = self.driven_cm
                 self.tries += 1
                 self.braking = self.moving and c.brake_s > 0
                 self._measure_speed()
@@ -399,9 +475,11 @@ class ObstacleAvoider:
             if self.clear >= c.clear_frames:
                 return self._drive_on(t, wheel, speed)
             if not c.go_around:
+                self.block_reason = "going round is switched off (go.py ... --no-go-around)"
                 self._enter("HOLD", t)
                 return 50.0, 0.0
             if self.tries > c.max_tries:
+                self.block_reason = f"tried {c.max_tries} times, no safe way round"
                 self._enter("BLOCKED", t)
                 return 50.0, 0.0
             self._start_planning(t, obstacles)
@@ -414,15 +492,19 @@ class ObstacleAvoider:
                 return 50.0, 0.0
             self._planner = None
             if self.plan is None:
+                if not self.block_reason:
+                    self.block_reason = "the object could not be measured"
                 self._enter("BLOCKED", t)
                 return 50.0, 0.0
             self.step_i, self.step_t0 = 0, t
+            self.psi_meas, self.est, self._est_t = None, (0.0, 0.0), t
             self.back_scale, self.rev_moving, self._byp_t = 1.0, 0.0, t   # measured while backing up (below)
             self._started = self._settled = False               # this step's motion seen (new direction)
             self._enter("BYPASS", t)
 
         if self.state in ("HOLD", "BLOCKED"):
-            self.reason = "obstacle ahead: stopped, waiting" if self.state == "HOLD" else "road blocked: waiting"
+            self.reason = ("obstacle ahead: stopped, waiting" if self.state == "HOLD" else
+                           "road blocked: waiting") + (f" ({self.block_reason})" if self.block_reason else "")
             if self.clear >= c.clear_frames:
                 return self._drive_on(t, wheel, speed)
             if self.state == "BLOCKED" and c.go_around and dt >= c.retry_s and self.tries < c.max_tries:
@@ -444,6 +526,7 @@ class ObstacleAvoider:
 
     def _drive_on(self, t: float, wheel: float, speed: float) -> tuple[float, float]:
         self.tries = 0
+        self.block_reason = ""
         self.history.clear()
         self.approach.clear()
         self._near_seen = None
@@ -456,6 +539,7 @@ class ObstacleAvoider:
 
     def _start_planning(self, t: float, obstacles) -> None:
         self.plan = None
+        self.block_reason = ""
         args = self._plan_inputs(t, obstacles)
         self._plan_dist = args[0] if args is not None else 0.0
         if args is None:
@@ -500,16 +584,75 @@ class ObstacleAvoider:
         room_l, room_r = (o.free_left, o.free_right) if o is not None else (0.5, 0.5)
         mid = (left + right) / 2
         first = 1 if (room_r > room_l + 0.1 or mid < -1.0) else -1
-        return dist, left, right, first, road
+        back = max(0.0, self.free_behind_cm - c.rear_margin_cm)
+        return dist, left, right, first, road, back
 
     def _make_plan(self, dist: float, left: float, right: float, first: int,
-                   road: tuple[float, float] | None = None) -> Plan | None:
+                   road: tuple[float, float] | None = None, max_back: float = float("inf")) -> Plan | None:
         c = self.cfg
-        plans = [p for p in (plan_bypass(dist, left, right, side, c, road) for side in (-1, 1)) if p is not None]
+        plans = [p for p in (plan_bypass(dist, left, right, side, c, road, max_back) for side in (-1, 1))
+                 if p is not None]
         if not plans:
+            self.block_reason = self._why_not(dist, left, right, road, max_back)
             return None
         # the cheaper side; the overtaking side (left) or the one with more room wins when close (10 %)
         return min(plans, key=lambda p: p.cost * (0.9 if p.side == first else 1.0))
+
+    def _why_not(self, dist: float, left: float, right: float, road, max_back: float) -> str:
+        """Why there is no way round (the planner tried both sides): the exact reason, for the app."""
+        c = self.cfg
+        if max_back < float("inf"):
+            loose = [p for p in (plan_bypass(dist, left, right, s, c, road) for s in (-1, 1)) if p is not None]
+            if loose:
+                need = min(p.back_cm for p in loose)
+                return (f"needs {need:.0f} cm of reverse, only {max_back:.0f} cm behind known free "
+                        f"(the stretch it just drove)")
+        if road is not None:
+            room_l = left - road[0] if road[0] > -90 else None
+            room_r = road[1] - right if road[1] < 90 else None
+            car = 2 * c.half_w_cm + 2 * c.margin_cm
+            txt = ", ".join(f"{n} {v:.0f} cm" for n, v in (("left", room_l), ("right", room_r)) if v is not None)
+            return (f"no room inside the road: free beside it {txt or 'unknown'}, the car needs about {car:.0f} cm "
+                    f"+ its swing")
+        return "no way round found (the object is too wide)"
+
+    def _next_step(self, t, near, front_blocked, wheel, speed, obstacles, fwd, st):
+        c = self.cfg
+        p = self.plan
+        self.driven_cm = (min(c.rear_max_cm + c.rear_margin_cm, self.driven_cm + st.cm) if fwd
+                          else max(0.0, self.driven_cm - st.cm))
+        self.step_i += 1
+        self.step_t0 = t
+        self._started = self._settled = False
+        if self.step_i >= len(p.steps):
+            return self._drive_on(t, wheel, speed)
+        nxt = p.steps[self.step_i]
+        if nxt.what == "back in" and self.psi_meas is not None and c.heading_feedback:
+            self._replan_back_in(p)
+        return self._bypass(t, near, front_blocked, wheel, speed, obstacles)
+
+    def _replan_back_in(self, p: Plan) -> None:
+        """The way back in again from where the car is (its measured heading and place): two arcs to y = 0,
+        heading 0. Only the arcs' lengths change, never the side; a place on the wrong side keeps the plan."""
+        c = self.cfg
+        i = self.step_i
+        if i + 1 >= len(p.steps) or p.steps[i + 1].what != "level":
+            return
+        y, psi = self.est[1], self.psi_meas
+        side = p.side
+        r_in = c.r_left_cm if side > 0 else c.r_right_cm
+        r_out = c.r_right_cm if side > 0 else c.r_left_cm
+        # y after first undoing the heading left over (an arc on the lock that brings psi to 0)
+        shift = side * y
+        if shift <= 0.5 or abs(psi) > 0.6:
+            return
+        ang = math.acos(max(-1.0, 1.0 - shift / (r_in + r_out)))
+        back_in, level = p.steps[i], p.steps[i + 1]
+        # heading targets: from psi now, turn back by ang + psi on the inner lock, then level to 0
+        back_in.psi_end = -side * ang
+        back_in.cm = max(0.5, abs(back_in.psi_end - psi) * r_in)
+        level.psi_end = 0.0
+        level.cm = ang * r_out
 
     def _measure_back(self, t: float, obstacles, moving: bool) -> None:
         """Backing up with the object in front: the camera shows how far the car really went back (the object's
@@ -534,6 +677,11 @@ class ObstacleAvoider:
                 obstacles=()) -> tuple[float, float]:
         c = self.cfg
         p = self.plan
+        # the measured turn counts on every frame, also while a step waits for the car to start or stand (the
+        # picture is late: the turn of the last motion still comes in then)
+        if self._turn is not None and self._turn_t != t:
+            self.psi_meas = (self.psi_meas or 0.0) - self._turn
+            self._turn_t = t
         st = p.steps[self.step_i]
         fwd = st.direction > 0
         first_back = all(s.direction < 0 for s in p.steps[:self.step_i + 1])   # still in the first backing up
@@ -573,6 +721,27 @@ class ObstacleAvoider:
         else:
             self._byp_t = t
         self.reason = f"going round: {st.what} ({p.text()})"
+        # the heading from the room (+ = right here), and the car's place by it, while the step drives
+        frame_dt = max(0.0, min(0.2, t - self._est_t))
+        self._est_t = t
+        r_st = c.r_right_cm if st.steer > 0 else c.r_left_cm
+        k_st = st.steer / r_st
+        if self._turn is None and self.psi_meas is not None and self._turn_t != t:   # no picture: the model
+            self.psi_meas += st.direction * k_st * v * frame_dt if dt >= tap else 0.0
+            self._turn_t = t
+        if self.psi_meas is not None and dt >= tap:
+            psi_now = self.psi_meas + st.direction * k_st * v * min(self.lat_pred + c.heading_lead_extra_s, dt - tap)
+            ds = st.direction * v * frame_dt
+            self.est = (self.est[0] + ds * math.cos(psi_now), self.est[1] + ds * math.sin(psi_now))
+        else:
+            psi_now = None
+        turning = c.heading_feedback and abs(st.steer) > 0.5 and st.psi_end is not None
+        if turning and psi_now is not None and dt >= tap + c.heading_min_frac * st.cm / v:
+            start = p.steps[self.step_i - 1].psi_end if self.step_i > 0 else 0.0
+            way = math.copysign(1.0, st.psi_end - (start or 0.0)) if abs(st.psi_end - (start or 0.0)) > 1e-3 else 0.0
+            if way and (psi_now - st.psi_end) * way >= 0.0:     # the heading has reached the plan's
+                self.heading_ends += 1
+                return self._next_step(t, near, front_blocked, wheel, speed, obstacles, fwd, st)
         late = st.what in ("past it", "back in", "level") and dt > c.latency_s
         # 30-12: on the way out too (the car slower than it thinks swings out less): the object straight ahead at
         # the bumper (or under the picture) = it is not out far enough: stop, look again, plan again
@@ -580,16 +749,13 @@ class ObstacleAvoider:
         at_bumper = front_blocked or (near is not None and near.dist_cm <= c.front_cm - c.cam_x_cm + c.margin_cm + 2.5)
         if fwd and ((late and near is not None and near.dist_cm <= c.safety_cm) or (early and at_bumper)):
             self.braking = True                                   # something in front again: stop and look
+            self.free_behind_cm = self.driven_cm
             self._enter("STOP", t)
             self.tries += 1
             return 50.0, -c.back_speed
-        if dt >= tap + st.cm / v:
-            self.step_i += 1
-            self.step_t0 = t
-            self._started = self._settled = False
-            if self.step_i >= len(p.steps):
-                return self._drive_on(t, wheel, speed)
-            return self._bypass(t, near, front_blocked, wheel, speed, obstacles)
+        by_heading = turning and self.psi_meas is not None
+        if dt >= tap + st.cm / v * (c.heading_max_frac if by_heading else 1.0):
+            return self._next_step(t, near, front_blocked, wheel, speed, obstacles, fwd, st)
         if dt < c.esc_tap_s and tap:
             return 50.0, -c.back_speed
         if tap and dt < tap:

@@ -340,6 +340,16 @@ def city_sim() -> None:
     run(["tools/city_sim.py"])
 
 
+def obstacle_flags(a) -> list[str]:
+    """The drive's object options. Objects on the road: slow down, stop before it (--obstacles); and go round it
+    (--go-around). 31-12: the city goes round by default again, the same as city-try (the replay test of it), so
+    the car and the test have one setting; --no-go-around: stop and wait only. obstacles: stop only, unless
+    --go-around."""
+    if not a.obstacles:
+        return []
+    return ["--obstacles"] + (["--go-around"] if (a.city or a.go_around) and not a.no_go_around else [])
+
+
 def newest_run(pattern: str = "run_*") -> Path | None:
     runs = sorted((ROOT / "outputs").glob(pattern), key=lambda q: q.stat().st_mtime)
     return runs[-1] if runs else None
@@ -422,7 +432,9 @@ def main() -> None:
                     help="while it runs: university Wi-Fi does not connect by itself, and a dropped car Wi-Fi "
                          "is joined again")
     ap.add_argument("--go-around", action="store_true",
-                    help="city: also go round an object (back up, pass it). Off by default: the car stops before it")
+                    help="obstacles: also go round an object (city: on by default)")
+    ap.add_argument("--no-go-around", action="store_true",
+                    help="city: do not go round an object, only stop before it and wait until it is taken away")
     a = ap.parse_args()
     a.city = a.what == "city"
     a.obstacles = a.city or a.what == "obstacles"
@@ -511,10 +523,7 @@ def main() -> None:
             if a.board in ("any", "white"):
                 race += ["--board", "any"]
                 race[race.index("--label") + 1] += " - ANY BOARD"
-            if a.obstacles:
-                race += ["--obstacles"]               # objects on the road: slow down, stop before it
-                if a.city and a.go_around:        # 30-12: off by default (May: lane following first); stop stays
-                    race += ["--go-around"]           # ... and go round it
+            race += obstacle_flags(a)
             if a.city:
                 race += ["--city"]
                 race[race.index("--label") + 1] = "CITY - " + race[race.index("--label") + 1]

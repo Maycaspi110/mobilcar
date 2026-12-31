@@ -48,7 +48,9 @@ def test_pedestrian_stops_the_car_until_crossed():
     clk.t += 3.9
     assert city.apply(50.0, 20.0)[1] == 0.0
     clk.t += 0.2
-    assert city.apply(50.0, 20.0)[1:] == (20.0, "")
+    assert city.apply(50.0, 20.0)[1:] == (13.0, "driving on slowly")   # gently at first ...
+    clk.t += 1.6
+    assert city.apply(50.0, 20.0)[1:] == (20.0, "")                    # ... then as before
 
 
 def test_emergency_beats_everything_and_reset_clears():
@@ -57,6 +59,8 @@ def test_emergency_beats_everything_and_reset_clears():
     city.command(GREEN)
     assert city.apply(50.0, 20.0)[1:] == (0.0, "emergency stop")
     city.command("reset")
+    assert city.apply(50.0, 20.0)[1:] == (13.0, "driving on slowly")
+    city.clock.t += 1.6
     assert city.apply(50.0, 20.0)[1:] == (20.0, "")
 
 
@@ -191,6 +195,7 @@ def test_fixed_places_red_stops_at_the_line_and_the_pedestrian_waits_for_the_car
     assert city.apply(50.0, 15.0, place={**far, "stop_cm": 20.0})[1:] == (0.0, "red light: stopped at the stop line")
     assert city.apply(50.0, 15.0)[1] == 0.0                                   # place not known: stops at once
     city.command("green")
+    t[0] += 1.6                                                               # past the gentle start after the stop
     city.apply(50.0, 15.0, place=far)                                         # the place is known again
     city.command("pedestrian")
     assert city.status()["pedestrian_waiting"] and city.status()["pedestrian_s"] == 0.0
@@ -199,8 +204,13 @@ def test_fixed_places_red_stops_at_the_line_and_the_pedestrian_waits_for_the_car
     assert city.apply(50.0, 15.0, place={**far, "cross_cm": 40.0})[1] == 15.0  # the car is near: he starts
     assert city.status()["pedestrian_s"] > 0
     assert city.apply(50.0, 15.0, place={**far, "cross_cm": 20.0})[1:] == (0.0, "pedestrian crossing")
-    t[0] += 5.0
-    assert city.apply(50.0, 15.0, place={**far, "cross_cm": 20.0})[1] == 15.0  # crossed: on again
+    sp = 0.0
+    while sp == 0.0 and t[0] < 20.0:                                          # every frame until he has crossed
+        t[0] += 0.04
+        sp = city.apply(50.0, 15.0, place={**far, "cross_cm": 20.0})[1]
+    assert sp == 13.0                                                         # crossed: on again, gently
+    t[0] += 1.6
+    assert city.apply(50.0, 15.0, place={**far, "cross_cm": 20.0})[1] == 15.0
 
 
 def test_the_map_finds_the_car_from_its_turns():
@@ -257,6 +267,8 @@ def test_crowd_and_cyclist_wait_for_the_car_and_then_all_cross():
     clk.t += longest - 0.1
     assert city.apply(50.0, 15.0, place=near)[1] == 0.0        # someone is still on the zebra
     clk.t += 0.2
+    assert city.apply(50.0, 15.0, place=near)[1] == 13.0
+    clk.t += 1.6
     assert city.apply(50.0, 15.0, place=near)[1] == 15.0
 
 
@@ -283,3 +295,63 @@ def test_driver_view_draws_on_a_frame():
         city_hud.cyclist(out, 200, 240, 60, -1)
         city_hud.person(out, 400, 240, 60, True, 1.0)
         assert out.shape == img.shape and (out != img).any()
+
+
+def first_move(city, clk, place=None, limit_s=10.0):
+    """Frames at 25 a second until the city lets the car move: the speed it then gets."""
+    for _ in range(int(limit_s * 25)):
+        clk.t += 0.04
+        sp = city.apply(50.0, 15.0, place=place)[1]
+        if sp > 0:
+            return sp
+    return 0.0
+
+
+def test_stopped_for_a_pedestrian_it_stays_stopped_wherever_the_map_now_puts_it():
+    # 30-12: the distance to the zebra is the map's estimate, taken round the lap: a stop a little past the zebra,
+    # or the estimate moving on while standing, read as "a lap away" and the car drove on while he crossed
+    clk = Clock()
+    city = CityState(CityConfig(pedestrian_s=4.0), clock=clk)
+    near = {"stop_cm": 300.0, "cross_cm": 20.0}
+    city.apply(50.0, 15.0, place={"stop_cm": 300.0, "cross_cm": 150.0})
+    city.command("pedestrian")
+    assert city.apply(50.0, 15.0, place=near)[1:] == (0.0, "pedestrian crossing")
+    for cross in (238.0, 5.0, 150.0):                          # past it (round the lap), under it, far: still stops
+        clk.t += 0.5
+        assert city.apply(50.0, 15.0, place={"stop_cm": 300.0, "cross_cm": cross})[1] == 0.0
+    clk.t += 0.5
+    assert city.apply(50.0, 15.0, place=None)[1] == 0.0        # the place not known: still stops
+    # every frame (25 a second) until he has crossed: then it goes on gently, wherever the map puts it
+    assert first_move(city, clk, place={"stop_cm": 300.0, "cross_cm": 238.0}) == 13.0
+
+
+def test_green_while_the_pedestrian_still_crosses_keeps_the_car_stopped():
+    clk = Clock()
+    city = CityState(CityConfig(pedestrian_s=4.0), clock=clk)
+    city.command(RED)
+    assert city.apply(50.0, 15.0)[1:] == (0.0, "red light")
+    city.command("pedestrian")
+    city.command(GREEN)
+    clk.t += 1.0
+    assert city.apply(50.0, 15.0)[1:] == (0.0, "pedestrian crossing")
+    assert first_move(city, clk) == 13.0                       # crossed: on again, gently
+
+
+def test_stopped_at_a_red_light_it_waits_for_green_even_if_the_map_moves_on():
+    clk = Clock()
+    city = CityState(clock=clk)
+    city.command(RED)
+    assert city.apply(50.0, 15.0, place={"stop_cm": 20.0, "cross_cm": 200.0})[1] == 0.0
+    clk.t += 0.5
+    assert city.apply(50.0, 15.0, place={"stop_cm": 240.0, "cross_cm": 190.0})[1] == 0.0   # "a lap away"
+    city.command(YELLOW)
+    clk.t += 0.1
+    assert city.apply(50.0, 15.0, place={"stop_cm": 240.0, "cross_cm": 190.0})[1] == 13.0
+
+
+def test_emergency_also_stops_backing_up_and_the_lane_cannot_undo_a_stop():
+    clk = Clock()
+    city = CityState(clock=clk)
+    city.command("emergency")
+    assert city.apply(50.0, -45.0)[1] == 0.0                   # reverse while going round: stopped
+    assert city.apply(100.0, 30.0)[1] == 0.0                   # whatever the lane driver asks

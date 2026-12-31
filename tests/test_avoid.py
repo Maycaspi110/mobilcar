@@ -211,3 +211,58 @@ def test_it_comes_up_to_2_cm_from_the_object_and_not_closer():
         assert not r["hit"] and 2.0 <= r["min_gap"] <= 4.5, (lat, vf, r["min_gap"])
     r = sim_bypass.run(latency=0.5, v_factor=1.3, go_around=False)  # a much slower camera: closer, still no touch
     assert not r["hit"] and r["min_gap"] >= 0.5
+
+
+def test_it_backs_up_only_into_the_stretch_it_has_just_driven():
+    # 31-12: the front camera cannot see behind; the only space known free is where the car has just been. The
+    # object right after the start (12-20 cm driven): any backing up stays inside that stretch, less 3 cm.
+    for obj_x in (22.0, 30.0, 60.0):
+        r = sim_bypass.run(obj_x=obj_x, latency=0.3)
+        first_stop = next(i for i, s in enumerate(r["states"]) if s != "DRIVE")
+        driven = r["trace"][first_stop][4]                                      # x when it stopped
+        assert not r["hit"], obj_x
+        assert r["back"] <= max(0.0, min(driven, 40.0) - 3.0) + 1.5, (obj_x, driven, r["back"], r["plan"])
+
+
+def test_the_planner_respects_the_room_behind():
+    c = AvoidConfig(go_around=True)
+    assert plan_bypass(4.0, -3.0, 3.0, -1, c).back_cm == 6.0          # 4 cm ahead: it backs up 6 cm
+    assert plan_bypass(4.0, -3.0, 3.0, -1, c, max_back=6.0).back_cm == 6.0
+    assert plan_bypass(4.0, -3.0, 3.0, -1, c, max_back=5.0) is None   # less room behind than it needs: no plan
+    assert plan_bypass(20.0, -3.0, 3.0, -1, c, max_back=0.0).back_cm == 0.0   # room in front: no backing up
+
+
+def test_it_says_why_it_does_not_go_round():
+    av = ObstacleAvoider(AvoidConfig(go_around=True))
+    assert av._make_plan(4.0, -3.0, 3.0, -1, (-5.8, 17.4), 0.0) is None
+    assert av.block_reason == "needs 6 cm of reverse, only 0 cm behind known free (the stretch it just drove)"
+    av2 = ObstacleAvoider(AvoidConfig(go_around=True))
+    assert av2._make_plan(20.0, -3.0, 3.0, -1, (-5.8, 5.8), float("inf")) is None
+    assert av2.block_reason.startswith("no room inside the road: free beside it left 3 cm, right 3 cm")
+    r = sim_bypass.run(obj_y=0.0, road=(-5.8, 5.8))              # a narrow track: it waits, it does not touch it
+    assert r["states"][-1] in ("BLOCKED", "LOOK", "PLAN") and not r["hit"]
+    av3 = ObstacleAvoider(AvoidConfig(go_around=False))
+    _, t = _run(av3, 0.0, 1.0, [])
+    _run(av3, t, t + 3.0, NEAR)
+    assert av3.state == "HOLD" and "switched off" in av3.reason
+
+
+def test_the_obstacle_distance_is_from_the_bumper():
+    av = ObstacleAvoider(AvoidConfig())
+    o = BoardObstacle(100, 200, 150, False, 0.2, 0.6, 12.0, -2.0, 2.0)
+    av.update(0.0, 50.0, 15.0, [o])
+    c = av.cfg
+    assert abs(av.obstacle_cm - (12.0 - (c.front_cm - c.cam_x_cm))) < 1e-6 and not av.obstacle_est
+    av.update(0.04, 50.0, 15.0, [])
+    assert av.obstacle_cm is None
+
+
+def test_the_camera_turn_is_off_by_default_and_still_goes_round_when_on():
+    """31-12: the turn measured by the camera ends the turning steps only when switched on (off by default: the sim
+    matrix fails fewer cases timed for an object that comes into view on the way)."""
+    from mobilcar.avoid import AvoidConfig
+    import sim_bypass as sb
+    assert AvoidConfig().heading_feedback is False
+    r = sb.run(obj_y=0.0, obj_x=60, latency=0.3, cfg=AvoidConfig(go_around=True, heading_feedback=True))
+    assert r["passed"] and not r["hit"], r.get("plan_seen")
+    assert r["heading_ends"], "the camera's turn ended no turning step"
