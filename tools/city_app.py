@@ -183,7 +183,9 @@ PAGE = """<!DOCTYPE html>
   <div class="ph"><h2 id="mapTitle">The city from above</h2><button class="ghost" id="b_flip" onclick="flip()">Direction &#8634;</button></div>
   <div class="pb odo" id="odoBar" style="display:none;padding-bottom:0"><div class="row">
    <button id="m_city" onclick="odoMode('city')">City</button><button id="m_odometry" onclick="odoMode('odometry')">Live Odometry</button>
-   <button class="danger" id="b_odoReset" onclick="odoReset()">Reset map &#8634;</button></div></div>
+   <button class="danger" id="b_odoReset" onclick="odoReset()">Reset map &#8634;</button>
+   <button id="b_home" onclick="home('return')">Return Home</button><button id="b_setHome" onclick="home('set')">Set Home</button>
+   <button id="b_homeX" onclick="home('cancel')" style="display:none">Cancel return</button></div></div>
   <div class="media"><img id="mapImg" alt="city map" onclick="place(event)"></div>
   <div class="pb" style="padding-top:0"><div class="hint" id="mapHint">Finding where the car is: it learns from the car's turns (drive a little).</div>
    <div class="dash" id="odoDash" style="display:none">
@@ -221,6 +223,11 @@ PAGE = """<!DOCTYPE html>
      <span>Map driver</span><b id="r_shadow">-</b>
      <span>Confidence</span><b id="r_conf">-</b>
      <span></span><div class="cbar"><i id="r_cbar"></i></div>
+     <span>Home</span><b id="h_state">-</b>
+     <span>Home distance</span><b id="h_dist">-</b>
+     <span>Verified returns home</span><b id="h_passes">-</b>
+     <span>Home confidence</span><b id="h_conf">-</b>
+     <span>Return Home</span><b id="h_rth">-</b>
     </div>
     <div class="laps"><h3>Laps on the learned map<b id="lapN">0</b></h3>
      <table class="lapT"><thead><tr><th>Lap</th><th>Time s</th><th>Length cm</th><th>Raw turn</th><th>True</th>
@@ -383,6 +390,22 @@ function dash(r){
       + (Math.abs(x.err_deg) > 18 ? 'bad' : '') + '">' + (x.err_deg >= 0 ? '+' : '') + x.err_deg.toFixed(1) + '&#176;</td><td>'
       + (x.err_pct >= 0 ? '+' : '') + x.err_pct.toFixed(2) + '</td><td>' + x.closure_cm.toFixed(0) + '</td></tr>').join('');
 }
+async function home(c){
+  try{ const r = await (await fetch('/odo/home/'+c,{method:'POST'})).json(); if(r.why) alert(r.why); }catch(e){} odoPoll(); }
+function homeDash(h){
+  if(!h){ for(const k of ['h_state','h_dist','h_passes','h_conf','h_rth']) put(k, null); return; }
+  const NAME = {'LEARNING':'Learning','TRACKING':'Tracking','HOME DETECTED':'Home Detected','RETURNING HOME':'Returning Home',
+    'RELOCALIZING':'Relocalizing','HOME REACHED':'Home Reached','LOST':'Localization Lost'};
+  put('h_state', (NAME[h.state] || h.state) + (h.message && h.message !== NAME[h.state] ? ' &middot; ' + h.message : ''));
+  put('h_dist', h.dist_cm === null ? null : h.dist_cm.toFixed(0) + ' cm along the lap');
+  put('h_passes', h.passes + (h.last ? ' &middot; last: raw turn error ' + h.last.raw_heading_err_deg.toFixed(1) + ' &#176;, raw closure '
+      + h.last.raw_closure_cm.toFixed(0) + ' cm' : ''));
+  put('h_conf', Math.round(100 * (h.conf || h.last_conf || 0)) + ' %' + (h.conf ? ' (now)' : (h.last_conf !== null ? ' (last pass)' : '')));
+  const ret = h.state === 'RETURNING HOME' || h.state === 'RELOCALIZING' || (h.state === 'LOST' && h.rth_speed !== null) || h.state === 'HOME REACHED';
+  put('h_rth', h.refused ? h.refused : (!ret ? 'off' : (h.reason + (h.rth_speed !== null ? ' &middot; would send speed ' + h.rth_speed.toFixed(1) : '')
+      + '<em>shadow</em>')));
+  $('b_homeX').style.display = ret ? '' : 'none';
+}
 async function odoPoll(){
  try{
   const o = await (await fetch('/odo')).json();
@@ -393,9 +416,11 @@ async function odoPoll(){
   const city = o.mode === 'city';
   $('odoDash').style.display = city ? 'none' : '';
   $('b_odoReset').style.display = city ? 'none' : '';
+  $('b_home').style.display = city ? 'none' : ''; $('b_setHome').style.display = city ? 'none' : '';
+  if(city) $('b_homeX').style.display = 'none';
   $('b_flip').style.display = city ? '' : 'none';
   $('mapTitle').textContent = city ? 'The city from above' : 'Live Odometry';
-  if(!city) dash(o.r);
+  if(!city){ dash(o.r); homeDash(o.r.home); }
  }catch(e){}
 }
 setInterval(odoPoll, 200); odoPoll();
@@ -593,6 +618,19 @@ class CityApp:
             self.odo_view.reset()
             self.city.log("Odometry map reset: it starts again from here")
             return {"ok": True}
+
+        @app.post("/odo/home/{what}")
+        def odo_home(what: str):
+            """Return to Home (shadow mode): set (only while the car stands), return, cancel."""
+            if self.odo_view is None:
+                raise HTTPException(404, "no odometry in this run")
+            try:
+                self.odo_view.odo.home(what)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            self.city.log({"set": "Set Home asked", "return": "Return Home asked (shadow mode: shown, not sent)",
+                           "cancel": "Return Home cancelled"}[what])
+            return {"ok": True, "why": ""}
 
         @app.post("/finish")
         def finish():

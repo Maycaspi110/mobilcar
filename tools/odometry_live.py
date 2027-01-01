@@ -117,8 +117,9 @@ class OdometryCore:
     CONF_FRAMES = 13          # confidence: the last half second of frames
     EASE_S = 0.5              # a visual fix moves the drawn car over half a second (the map's pose moves at once)
 
-    def __init__(self, factory):
+    def __init__(self, factory, home_auto: bool = False):
         self._factory = factory
+        self.home_auto = home_auto          # replays: Return Home asked again after each arrival (shadow)
         self.log: list[tuple] = []          # (t, raw x, y, yaw, raw dist, map x, y, yaw, phase, fixes)
         self.reset()
 
@@ -149,6 +150,8 @@ class OdometryCore:
         from mobilcar.map_follow import MapShadow
         self.shadow = MapShadow()
         self.shadow_cmd = None
+        from mobilcar.home import HomeTracker
+        self.home = HomeTracker(auto_return=self.home_auto)    # Return to Home, shadow mode (2027-01-01)
         self.back = [False]
         self.reading = self._blank()
 
@@ -284,6 +287,13 @@ class OdometryCore:
                         "laps_table": [dict(x) for x in self.vlaps[-12:]],
                         "lap_rotation_deg": None if self._vis_last is None else math.degrees(ryaw - self._vis_last[1]),
                         "hand_moved": self._hand, **self.lap_stats()}
+        try:                                # Return to Home (shadow): reads the map, never changes it
+            self.home.step(t, frame, m, self.lap(), self.raw, self.raw_dist, v, lane_ok, float(speed),
+                           sc is not None and sc.mode == "map", getattr(m, "_detect_sift", None)
+                           or (lambda f, _t: m.start_view._detect(f) if hasattr(m, "start_view") else None))
+            self.reading["home"] = self.home.status()
+        except Exception as exc:            # RTH must never stop the odometry
+            print(f"home: {exc!r}")
         self.log.append((round(t, 4), rx, ry, ryaw, self.raw_dist, float(m.pose[0]), float(m.pose[1]),
                          float(m.pose[2]), phase, int(m.landmark_fixes), float(wheel), float(speed),
                          "" if sc is None else sc.mode, "" if sc is None or sc.wheel is None else round(sc.wheel, 1),
@@ -416,6 +426,14 @@ class OdometryCore:
                                               "t_end"])
             w.writeheader()
             w.writerows(self.laps)
+        try:
+            self.home.save(folder)          # home_passes.csv, home_returns.csv, home_reloc.csv, home_summary.json
+        except Exception as exc:
+            print(f"home save: {exc!r}")
+
+    def home_command(self, cmd: str) -> str:
+        """The app's Set Home / Return Home / Cancel (shadow mode: shown, never sent to the car)."""
+        return self.home.command(cmd)
 
 
 def rotation_step(pose, x, lat, turn):
@@ -474,6 +492,12 @@ class MapPainter:
                 cv2.polylines(img, [np.stack([px[i - 1], px[i]]) for i in seg], False, (36, 165, 245), 3, cv2.LINE_AA)
         start = tuple(int(v) for v in self._to_px(path[:1] if closed else np.zeros((1, 2)))[0])
         cv2.circle(img, start, 5, (255, 255, 255), -1, cv2.LINE_AA)
+        home = (reading.get("home") or {}).get("home_xy")
+        if home is not None:                                  # Return to Home: a fixed house where home is
+            hx, hy = (int(v) for v in self._to_px(np.array([home], float))[0])
+            house = np.array([[hx - 7, hy + 6], [hx - 7, hy - 2], [hx, hy - 9], [hx + 7, hy - 2], [hx + 7, hy + 6]], np.int32)
+            cv2.fillPoly(img, [house], (80, 200, 250), cv2.LINE_AA)
+            cv2.rectangle(img, (hx - 2, hy + 1), (hx + 2, hy + 6), (28, 15, 7), -1)
         if closed:
             label = f"Learned lap {reading.get('lap_cm') or 0:.0f} cm  -  localized by sight"
         else:
@@ -534,6 +558,14 @@ def _child(cfg, variant, shm_name, shape, jobs, ctrl, out, want_map):
                 if c == "reset":
                     core.reset()
                     painter.reset()
+                    out.put(("reading", dict(core.reading)))
+                elif isinstance(c, tuple) and c[0] == "home":
+                    try:
+                        why = core.home_command(c[1])
+                        core.reading["home"] = core.home.status()
+                        core.reading["home"]["refused"] = why
+                    except Exception as exc:
+                        print(f"home command: {exc!r}")
                     out.put(("reading", dict(core.reading)))
                 elif isinstance(c, tuple) and c[0] == "save":
                     try:
@@ -655,6 +687,15 @@ class OdometryLive:
         elif self._proc is not None:
             self._ctrl.put("reset")
 
+    def home(self, cmd: str) -> None:
+        """Set Home / Return Home / Cancel from the app (2027-01-01, shadow mode: nothing is sent to the car)."""
+        if cmd not in ("set", "return", "cancel"):
+            raise ValueError("home: set, return or cancel")
+        if self.backend == "thread":
+            self._home_asked = cmd
+        elif self._proc is not None:
+            self._ctrl.put(("home", cmd))
+
     def close(self, save_to=None) -> None:
         """Stop; save_to: a run folder for odometry_raw.csv (the raw odometry and the localized map, per frame)."""
         if self._closed:
@@ -763,6 +804,9 @@ class OdometryLive:
                     self._core.reset()
                     self._painter.reset()
                 core = self._core
+                if getattr(self, "_home_asked", None):
+                    core.home_command(self._home_asked)
+                    self._home_asked = None
                 cue, frame, t, wheel, speed = job
                 try:
                     core.step(cue, frame, t, wheel, speed)

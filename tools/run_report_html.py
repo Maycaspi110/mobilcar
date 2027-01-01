@@ -140,6 +140,22 @@ def collect(run: Path) -> dict:
         r["n_returns"] = sum(1 for _, lab, _w in ev if lab == "RETURNING TO LANE")
         r["n_refusals"] = len({x["no_bypass_reason"] for x in met if x.get("no_bypass_reason")})
         r["refusal_reasons"] = sorted({x["no_bypass_reason"] for x in met if x.get("no_bypass_reason")})
+    # Return to Home (2027-01-01, shadow mode): passes of home seen by the camera, returns, relocalization
+    hp, hr, hl = _rows(run / "home_passes.csv"), _rows(run / "home_returns.csv"), _rows(run / "home_reloc.csv")
+    if hp or hr or hl or (run / "home_summary.json").exists():
+        P = [{k: _f(v) for k, v in x.items()} for x in hp if x.get("pass")]
+        RT = [x for x in hr if x.get("n")]
+        LC = [x for x in hl if x.get("n")]
+        r["home"] = {"passes": P, "returns": RT,
+                     "reloc_attempts": len(LC), "reloc_ok": sum(1 for x in LC if x.get("success") == "True"),
+                     "pos": _stats([q["map_pos_err_cm"] for q in P]),
+                     "head_raw": _stats([q["raw_heading_err_deg"] for q in P]),
+                     "head_map": _stats([q["map_heading_err_deg"] for q in P]),
+                     "drift": _stats([q["raw_closure_cm"] for q in P]),
+                     "ret_time": _stats([_f(x.get("time_s")) for x in RT]),
+                     "ret_dist": _stats([_f(x.get("distance_cm")) for x in RT]),
+                     "ret_est": _stats([_f(x.get("est_err_cm")) for x in RT]),
+                     "ret_vis": _stats([_f(x.get("visual_err_cm")) for x in RT])}
     return r
 
 
@@ -197,6 +213,34 @@ def page(r: dict) -> str:
         row("Going round / back to the lane", f"{r['n_bypass']} / {r['n_returns']}", "driving states")
         row("Did not go round", f"{r['n_refusals']}" + (": " + "; ".join(html.escape(x) for x in r["refusal_reasons"])
                                                          if r["refusal_reasons"] else ""), "the avoider's reason")
+    H = r.get("home")
+    home_rows = ""
+    if H:
+        def hrow(group, name, value, ref):
+            return (f"<tr><td>{group}</td><td>{html.escape(name)}</td><td class=v>{value}</td>"
+                    f"<td class=ref>{html.escape(ref)}</td></tr>")
+
+        def st(x, d=1, u=""):
+            if not x:
+                return "n/a"
+            if x["n"] == 1:
+                return f"{x['mean']:+.{d}f}{u} (1)"
+            return f"mean {x['mean']:+.{d}f}{u}, max |.| {x['max_abs']:.{d}f}{u}, RMSE {x['rmse']:.{d}f}{u} ({x['n']})"
+        ref = "the camera's return to the home view (SIFT + RANSAC), same camera"
+        home_rows += hrow("Raw odometry", "Raw Loop Closure Drift (position)", st(H["drift"], 1, " cm"), ref)
+        home_rows += hrow("Raw odometry", "Home Heading Error (raw)", st(H["head_raw"], 2, " deg"), ref)
+        home_rows += hrow("Corrected pose", "Home Position Error", st(H["pos"], 1, " cm"), ref)
+        home_rows += hrow("Corrected pose", "Home Heading Error (corrected)", st(H["head_map"], 2, " deg"), ref)
+        home_rows += hrow("Both", "Home passes verified", str(len(H["passes"])), "view match + lap travel + whole turns + forward")
+        home_rows += hrow("Return Home", "Returns (Home Reached)", str(len(H["returns"])), "shadow mode: computed, not sent")
+        home_rows += hrow("Return Home", "Return time / distance", ("n/a" if not H["ret_time"] else
+                          f"mean {H['ret_time']['mean']:.1f} s / {H['ret_dist']['mean']:.0f} cm"), "measured, no reference")
+        home_rows += hrow("Return Home", "Return error, estimated", st(H["ret_est"], 1, " cm"), "the map's own estimate, not an error")
+        home_rows += hrow("Return Home", "Return error vs the camera", st(H["ret_vis"], 1, " cm"),
+                          "stop point (predicted) vs the next home view peak; + = past home")
+        home_rows += hrow("Relocalization", "Attempts / found", f"{H['reloc_attempts']} / {H['reloc_ok']}",
+                          "3 landmark matches that agree")
+        home_rows += hrow("External reference", "Phone / outside camera", "none in this run", "")
     lap_rows = "".join(
         f"<tr><td>{q['lap']}{' (' + html.escape(q['note']) + ')' if q['note'] else ''}</td><td>{_num(q['time_s'])}</td>"
         f"<td>{_num(q['length_cm'], 0)}</td><td>{_num(q['turn_deg'])}</td><td>{_num(q['true_deg'])}</td>"
@@ -233,10 +277,23 @@ def page(r: dict) -> str:
         L = r["laps"]
         charts["laps"] = {"title": "Lap angle error (raw - true)", "y": "deg", "x": "lap", "dots": True, "zero": True,
                           "series": [{"name": "error", "x": [q["lap"] for q in L], "y": [q["err_deg"] for q in L]}]}
+    if H and H["passes"]:
+        P = H["passes"]
+        charts["home"] = {"title": "Home passes: raw closure drift and corrected position error", "y": "cm", "x": "pass",
+                          "dots": True, "series": [{"name": "raw odometry", "x": [q["pass"] for q in P],
+                                                    "y": [q["raw_closure_cm"] for q in P]},
+                                                   {"name": "corrected pose", "x": [q["pass"] for q in P],
+                                                    "y": [q["map_pos_err_cm"] for q in P]}]}
+        charts["homeh"] = {"title": "Home passes: heading error (raw - true)", "y": "deg", "x": "pass", "dots": True,
+                           "zero": True, "series": [{"name": "raw odometry", "x": [q["pass"] for q in P],
+                                                     "y": [q["raw_heading_err_deg"] for q in P]},
+                                                    {"name": "corrected pose", "x": [q["pass"] for q in P],
+                                                     "y": [q["map_heading_err_deg"] for q in P]}]}
     files = ", ".join(f"{n} {'yes' if ok else 'missing'}" for n, ok in r["files"].items())
     return TEMPLATE.replace("{{RUN}}", html.escape(r["run"])).replace("{{ROWS}}", "".join(rows)) \
         .replace("{{LAPS}}", lap_rows or "<tr><td colspan=8>no lap verified</td></tr>") \
         .replace("{{EVENTS}}", ev_rows or "<tr><td colspan=3>drive_metrics.csv missing</td></tr>") \
+        .replace("{{HOME}}", home_rows or "<tr><td colspan=4>no Return to Home files in this run</td></tr>") \
         .replace("{{FILES}}", html.escape(files)).replace("{{CHARTS}}", json.dumps(charts, allow_nan=False, default=str)
                                                           .replace("</", "<\\/"))
 
@@ -267,6 +324,11 @@ the lane deviation are measurements of this run, not errors.</div>
 <table><tr><th>Lap</th><th>Time s</th><th>Length cm</th><th>Raw turn</th><th>True</th><th>Error deg</th><th>Error %</th><th>Closure cm</th></tr>{{LAPS}}</table>
 <div class="note">True = 360 deg x laps + the rotation between the start view and the return view, measured in the image
 (SIFT + RANSAC), the same camera. Closure = the distance between the two estimated places of the returns.</div>
+<h2>Return to Home</h2>
+<table><tr><th>From</th><th>Quantity</th><th>Value</th><th>Reference</th></tr>{{HOME}}</table>
+<div class="note">Raw odometry = never corrected. Corrected pose = the map after its visual fixes. Home = where the run
+started (or Set Home); its views are matched by the same camera, so these errors are against that view, not an outside
+measurement. Return Home ran in shadow mode: the car was not stopped by it.</div>
 <h2>Driving states</h2>
 <table><tr><th>Time s</th><th>State</th><th>Reason</th></tr>{{EVENTS}}</table>
 <div class="note">Files: {{FILES}}</div>
@@ -296,7 +358,7 @@ function draw(key, c){
   const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.style.width = '100%';
   let g = '';
   for(const v of nice(y0, y1, 5)) g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="' + (c.zero && Math.abs(v) < 1e-9 ? '#999' : '#e6e6e6') + '"/><text x="' + (L - 6) + '" y="' + (Y(v) + 4) + '" font-size="11" fill="#666" text-anchor="end">' + v + '</text>';
-  for(const v of nice(x0, x1, 6)) if(c.x !== 'lap' || Number.isInteger(v)) g += '<text x="' + X(v) + '" y="' + (H - B + 16) + '" font-size="11" fill="#666" text-anchor="middle">' + v + '</text>';
+  for(const v of nice(x0, x1, 6)) if((c.x !== 'lap' && c.x !== 'pass') || Number.isInteger(v)) g += '<text x="' + X(v) + '" y="' + (H - B + 16) + '" font-size="11" fill="#666" text-anchor="middle">' + v + '</text>';
   g += '<text x="' + (W - R) + '" y="' + (H - 4) + '" font-size="11" fill="#666" text-anchor="end">' + c.x + '</text>';
   c.series.forEach((s, k) => {
     if(c.dots){ s.x.forEach((x, i) => { if(s.y[i] !== null) g += '<circle cx="' + X(x) + '" cy="' + Y(s.y[i]) + '" r="6" fill="#fff"/><circle cx="' + X(x) + '" cy="' + Y(s.y[i]) + '" r="4.5" fill="' + COL[k] + '"/>'; }); return; }
