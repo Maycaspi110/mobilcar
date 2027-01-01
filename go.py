@@ -258,7 +258,29 @@ def stop_child(p: subprocess.Popen, web: bool) -> int:
         return 1
 
 
-def run(args: list[str], web: bool = False, high: bool = False) -> int:
+def report_ready_watch(on_ready):
+    """02-01 (go.py city): after Finish Drive the drive program keeps the app up with the report. When the
+    report is ready, ON_READY runs once (back to the normal Wi-Fi: the report is on this laptop, not on the car)."""
+    import json
+    import urllib.request
+    st = {"next": 0.0, "done": False}
+
+    def tick():
+        if st["done"] or time.monotonic() < st["next"]:
+            return
+        st["next"] = time.monotonic() + 2.0
+        try:
+            with urllib.request.urlopen(CITY_URL + "/finish/status", timeout=1) as r:
+                stage = json.loads(r.read()).get("stage")
+        except (OSError, ValueError):
+            return
+        if stage == "ready":
+            st["done"] = True
+            on_ready()
+    return tick
+
+
+def run(args: list[str], web: bool = False, high: bool = False, tick=None) -> int:
     """Run a program until it ends, Ctrl+C, or the red button in the message window.
     high (the autonomous run, 2026-12-27): on Windows the program gets high priority, so other programs
     (Zoom, Chrome, Radeon Software ...) do not slow its 25 decisions a second (run 14:01: 37 ms a frame
@@ -274,6 +296,8 @@ def run(args: list[str], web: bool = False, high: bool = False) -> int:
             except subprocess.TimeoutExpired:
                 if WINDOW is not None and WINDOW.stop_pressed():
                     return stop_child(p, web)
+                if tick is not None:
+                    tick()
     except KeyboardInterrupt:
         return stop_child(p, web)
 
@@ -530,7 +554,17 @@ def main() -> None:
                 open_city_app()
             elif a.obstacles:
                 race[race.index("--label") + 1] = "OBSTACLES - " + race[race.index("--label") + 1]
-            run(race, high=True)
+            tick = None
+            if a.city:
+                def back_online():
+                    guard.stop.set()
+                    restore_auto_wifi()
+                    if not a.stay:
+                        go_back(previous, profile)
+                        a.stay = True                  # the end does not switch the Wi-Fi a second time
+                    speak("הדוח מוכן ופתוח בדפדפן. לסגירה: Close Report בדוח.")
+                tick = report_ready_watch(back_online)
+            run(race, high=True, tick=tick)
             after = newest_run()
             if after is not None and after != before and (a.obstacles or a.city):
                 print(f"The run is saved in {after}")   # 28-12: no summary window at the end (May: not needed)

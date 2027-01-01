@@ -1174,7 +1174,7 @@ def test_go_race_runs_with_high_priority_on_windows(monkeypatch):
         assert seen[0] & subprocess.HIGH_PRIORITY_CLASS and not seen[1] & subprocess.HIGH_PRIORITY_CLASS
     else:
         assert seen == [0, 0]
-    assert "run(race, high=True)" in (ROOT / "go.py").read_text(encoding="utf-8")
+    assert "run(race, high=True" in (ROOT / "go.py").read_text(encoding="utf-8")   # 02-01: + tick=
 
 
 def test_floor_guard_measures_floor_left_and_right():

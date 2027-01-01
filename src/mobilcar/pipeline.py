@@ -147,6 +147,20 @@ def request_stop() -> None:
     _STOP_CLICK["on"] = True
 
 
+# 02-01: the end of a live run, step by step, for the app's Finish Drive screen ("stopping", "saving", "saved").
+# None = nobody listens (every other caller). A listener must never break the save.
+STAGE_HOOK: dict = {"fn": None}
+
+
+def _stage(name: str) -> None:
+    fn = STAGE_HOOK["fn"]
+    if fn is not None:
+        try:
+            fn(name)
+        except Exception:
+            pass
+
+
 def _show(window: str, img: np.ndarray) -> bool:
     """Show a frame; returns False if the user pressed q / ESC.
     The first frame brings the window to the front (it used to open behind the editor / terminal)."""
@@ -481,6 +495,9 @@ def run_live(url: str, cfg: Config, out_base: str = "outputs", drive: bool = Fal
                 break
             latest, pending = reader.take()
             if latest is None:
+                if not show and _STOP_CLICK["on"]:      # 02-01: Finish Drive also when no picture comes
+                    _STOP_CLICK["on"] = False
+                    break
                 time.sleep(0.002)
                 continue
             t_take = time.perf_counter() if timing else 0.0
@@ -569,11 +586,13 @@ def run_live(url: str, cfg: Config, out_base: str = "outputs", drive: bool = Fal
         # Saving the videos takes a few seconds: a second Ctrl+C (or a closed Terminal
         # window) used to kill it halfway, which left only .raw files and an empty CSV.
         _set_handlers(signal.SIG_IGN)
+        _stage("stopping")
         if record:
             _say("Saving the run - please wait, do not press Ctrl+C or close the window...")
         reader.running = False
         if link:
             link.stop()
+        _stage("saving")
         reader.join(timeout=2.0)
         if writer:
             writer.close()                      # write what is still queued, before rec.close()
@@ -583,6 +602,7 @@ def run_live(url: str, cfg: Config, out_base: str = "outputs", drive: bool = Fal
             # time base within what the MPEG-4 encoder accepts
             rec.fps = round(fps, 2)
         rec.close()
+        _stage("saved")
         cfg.overlay.show_birdseye = birdseye_was
         if timing:
             timing.close()

@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 
 from mobilcar.city import CityState
 
@@ -315,10 +316,7 @@ PAGE = """<!DOCTYPE html>
 <script>
 const $ = id => document.getElementById(id);
 async function finish(){ if(!confirm('Finish the drive? The car stops and the run is saved.')) return;
-  try{ await fetch('/finish',{method:'POST'}); }catch(e){} $('b_fin').textContent='Saving the run...';
-  // 01-01: the drive program ends when the run is saved (this page then loses it): say so, the report opens by itself
-  const iv = setInterval(async () => { try{ await fetch('/status'); }catch(e){ clearInterval(iv);
-    $('b_fin').textContent = 'Saved. The run report opens in the browser (report.html in the run folder).'; } }, 1000); }
+  FIN.mine = true; finOpen(); try{ await fetch('/finish',{method:'POST'}); }catch(e){} finPoll(); }
 async function cmd(c){ try{ await fetch('/city/'+c,{method:'POST'}); }catch(e){} poll(); }
 async function place(e){ const r=e.target.getBoundingClientRect();
   try{ await fetch('/place?x='+((e.clientX-r.left)/r.width)+'&y='+((e.clientY-r.top)/r.height),{method:'POST'}); }catch(err){} }
@@ -509,6 +507,76 @@ function pictures(img, which, fps){
  next();
 }
 pictures($('videoImg'), 'video', 20); pictures($('mapImg'), 'map', 8);
+</script>
+""" + r"""<!-- 02-01: Finish Drive: the end of the run step by step, then the report in this same tab -->
+<style>
+ #fin{position:fixed;inset:0;z-index:50;display:none;place-items:center;background:rgba(2,6,16,.72);backdrop-filter:blur(8px)}
+ #fin .box{width:min(460px,92vw);padding:22px 24px}
+ #fin h2{margin:0 0 4px;font-size:15px;letter-spacing:2px;text-transform:uppercase;color:#7dd3fc}
+ #fin .steps{list-style:none;margin:16px 0 8px;padding:0;max-height:none}
+ #fin .steps li{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px;color:var(--faint)}
+ #fin .steps li:last-child{border-bottom:0}
+ #fin .steps li b{font-weight:600} #fin .steps li span{min-width:0;margin-left:auto;color:var(--faint);font-size:12px}
+ #fin .ic{width:18px;height:18px;border-radius:50%;border:2px solid var(--line2);flex:none;display:grid;place-items:center}
+ #fin li.now{color:var(--text)} #fin li.now .ic{border-color:#38bdf8;border-top-color:transparent;animation:spin .8s linear infinite}
+ #fin li.done{color:var(--mute)} #fin li.done .ic{border-color:var(--green);background:var(--green)}
+ #fin li.done .ic::after{content:"";width:5px;height:9px;border:solid #031; border-width:0 2px 2px 0;transform:translate(0,-1px) rotate(45deg)}
+ #fin li.bad{color:#fecaca} #fin li.bad .ic{border-color:var(--red);background:var(--red)}
+ @keyframes spin{to{transform:rotate(360deg)}}
+ #fin .bar{margin-top:6px} #fin .bar .fill{left:0}
+ #fin .err{display:none;margin-top:12px;padding:10px 12px;border-radius:10px;border:1px solid rgba(239,68,68,.45);
+  background:rgba(239,68,68,.1);color:#fecaca;font-size:13px}
+ #fin .acts{display:none;gap:8px;margin-top:14px} #fin .where{color:var(--faint);font-size:12px;margin-top:10px;word-break:break-all}
+</style>
+<div id="fin" role="dialog" aria-modal="true" aria-labelledby="finT"><section class="panel box">
+ <h2 id="finT">Finishing the drive</h2><div class="sub" id="finSub">The car stops first. Please keep this tab open.</div>
+ <ul class="steps" id="finSteps"></ul>
+ <div class="bar"><div class="fill" id="finFill" style="width:0"></div></div>
+ <div class="err" id="finErr"></div>
+ <div class="acts" id="finActs"><button id="finRetry" onclick="finRetry()">Retry</button>
+  <button id="finOpenBtn" onclick="finGo()">Open the report</button><button class="ghost" onclick="finLast()">View Last Report</button></div>
+ <div class="where" id="finWhere"></div>
+</section></div>
+<script>
+const FIN = {mine:false, shown:false, fails:0, t_stage:0, stage:'', timer:null, gone:false};
+const FSTEPS = [['stopping','Stopping Vehicle'],['saving','Saving Recording'],['odometry','Processing Odometry'],
+  ['report','Generating Report'],['ready','Report Ready']];
+function finOpen(){ if(FIN.shown) return; FIN.shown = true; $('fin').style.display = 'grid';
+  $('finSteps').innerHTML = FSTEPS.map(s => '<li id="fs_'+s[0]+'"><i class="ic"></i><b>'+s[1]+'</b><span></span></li>').join('');
+  if(!FIN.timer) FIN.timer = setInterval(finPoll, 500); }
+function finShow(s){
+  const k = FSTEPS.findIndex(x => x[0] === (s.stage === 'error' ? s.failed : s.stage));
+  FSTEPS.forEach((x, i) => { const li = $('fs_'+x[0]); if(!li) return;
+    li.className = i < k || s.stage === 'ready' ? 'done' : (i === k ? (s.stage === 'error' ? 'bad' : 'now') : '');
+    const t = (s.times || {})[x[0]]; li.querySelector('span').textContent = t === undefined ? '' : t.toFixed(1) + ' s'; });
+  $('finFill').style.width = (s.stage === 'ready' ? 100 : Math.max(0, k) / (FSTEPS.length - 1) * 100) + '%';
+  $('finFill').style.background = s.stage === 'error' ? 'var(--red)' : (s.stage === 'ready' ? 'var(--green)' : 'var(--accent)');
+  $('finWhere').textContent = s.folder ? 'Recording and raw data: ' + s.folder : '';
+  const err = s.stage === 'error' || FIN.gone;
+  $('finErr').style.display = err ? 'block' : 'none';
+  $('finActs').style.display = err || (s.stage === 'ready' && !FIN.mine) ? 'flex' : 'none';
+  $('finRetry').style.display = err ? '' : 'none'; $('finOpenBtn').style.display = s.stage === 'ready' ? '' : 'none';
+  if(s.stage === 'error') $('finErr').textContent = s.error + ' The recording and the raw data are kept. Press Retry to try again.';
+  $('finT').textContent = s.stage === 'ready' ? 'Report ready' : (err ? 'The report could not be made' : 'Finishing the drive');
+  $('finSub').textContent = s.stage === 'ready' ? 'Opening the report in this tab...' : (err ? '' : 'The car stops first. Please keep this tab open.');
+}
+async function finPoll(){
+  let s;
+  try{ s = await (await fetch('/finish/status', {cache:'no-store'})).json(); FIN.fails = 0; }
+  catch(e){ if(!FIN.shown) return; if(++FIN.fails >= 40 && !FIN.gone){ FIN.gone = true;       // 20 s with no answer
+      finShow({stage:'error', failed:FIN.stage || 'saving', error:'The drive program stopped answering.', folder:''}); } return; }
+  if(FIN.gone){ FIN.gone = false; }
+  if(s.stage === 'idle'){ if(FIN.shown && !FIN.mine){ $('fin').style.display = 'none'; FIN.shown = false; } return; }
+  if(!FIN.shown){ FIN.mine = s.stage !== 'ready'; finOpen(); }
+  if(s.stage !== FIN.stage){ FIN.stage = s.stage; FIN.t_stage = performance.now(); }
+  finShow(s);
+  if(s.stage === 'ready' && FIN.mine){ clearInterval(FIN.timer); FIN.timer = null; setTimeout(finGo, 600); }
+}
+function finGo(){ location.replace('/report/report.html'); }
+function finLast(){ location.href = '/last/report.html'; }
+async function finRetry(){ FIN.mine = true; FIN.gone = false; $('finErr').style.display = 'none';
+  try{ await fetch('/finish/retry', {method:'POST'}); }catch(e){} if(!FIN.timer) FIN.timer = setInterval(finPoll, 500); finPoll(); }
+setInterval(() => { if(!FIN.shown) finPoll(); }, 1000);
 </script></body></html>
 """
 
@@ -524,8 +592,62 @@ class CityApp:
         self.on_finish = None                # set by the live drive: ends the run (no camera window to press q in)
         self.view = None                     # tools.city_view.CityView: the map from above (real car / replay)
         self.odo_view = None                 # tools.odometry_live.OdometryMapView: the same card, with the odometry
+        # 02-01: Finish Drive -> stopping, saving, odometry, report, ready (or error); the report served from here
+        self.finish_state = {"stage": "idle", "failed": "", "error": "", "folder": "", "times": {}}
+        self._fin_t0 = None
+        self.finish_pressed = False
+        self.run_folder: Path | None = None  # the run's folder, once it is saved
+        self.outputs = Path(__file__).resolve().parents[1] / "outputs"
+        self.on_retry = None                 # set by the drive: makes the report again
+        self.report_seen = threading.Event()
+        self.closed = threading.Event()      # Close Report pressed
+        self.last_poll = 0.0                 # the drive page asked for the finish state (monotonic)
+        self.last_ping = 0.0                 # the report page is open (monotonic)
+        self.port = 8010
         self.app = self._make_app()
         self._server = None
+
+    def set_stage(self, stage: str, error: str = "") -> None:
+        """The end of the run, for the Finish Drive screen: each step's time is from the Finish press."""
+        now = time.monotonic()
+        if self._fin_t0 is None:
+            self._fin_t0 = now
+        st = self.finish_state
+        if stage == "error":
+            st["failed"] = st["stage"] if st["stage"] not in ("idle", "error") else "report"
+            st["error"] = error
+        else:
+            st["error"] = ""
+            st["failed"] = ""
+            st["times"][stage] = round(now - self._fin_t0, 1)
+        st["stage"] = stage
+        if self.run_folder is not None:
+            st["folder"] = str(self.run_folder)
+
+    def _last_report_folder(self) -> Path | None:
+        """The newest report.html under outputs/ (a run folder, or a replay's folder)."""
+        best = None
+        for p in self.outputs.glob("*/report.html"):
+            if best is None or p.stat().st_mtime > best.stat().st_mtime:
+                best = p
+        return best.parent if best is not None else None
+
+    def _serve_file(self, folder: Path | None, name: str):
+        import re
+        if folder is None or not re.fullmatch(r"[A-Za-z0-9_.\-]+", name) or name.startswith("."):
+            raise HTTPException(404, "not found")
+        p = (folder / name).resolve()
+        if p.parent != folder.resolve() or not p.is_file():
+            raise HTTPException(404, "not found")
+        self.last_ping = time.monotonic()
+        if name == "report.html":
+            self.report_seen.set()
+        kind = {".html": "text/html; charset=utf-8", ".csv": "text/csv", ".json": "application/json",
+                ".png": "image/png", ".mp4": "video/mp4"}.get(p.suffix.lower(), "application/octet-stream")
+        headers = {"Cache-Control": "no-store"}
+        if p.suffix.lower() in (".csv", ".json"):
+            headers["Content-Disposition"] = f'attachment; filename="{name}"'
+        return FileResponse(p, media_type=kind, headers=headers)
 
     def publish(self, overlay_bgr: np.ndarray) -> None:
         """The drive loop's latest picture (with the lines). Encoded once here, served to every viewer."""
@@ -638,12 +760,51 @@ class CityApp:
 
         @app.post("/finish")
         def finish():
-            """End the live run (the drive program stops the car and saves the videos)."""
+            """End the live run (the drive program stops the car and saves the videos). Pressed twice: once."""
             if self.on_finish is None:
                 return {"ok": False}
-            self.city.log("Finish drive pressed: stopping and saving")
-            self.on_finish()
+            if not self.finish_pressed:
+                self.finish_pressed = True
+                self.city.log("Finish drive pressed: stopping and saving")
+                if self.finish_state["stage"] == "idle":
+                    self.set_stage("stopping")
+                self.on_finish()
             return {"ok": True}
+
+        @app.get("/finish/status")
+        def finish_status():
+            self.last_poll = time.monotonic()
+            return dict(self.finish_state)
+
+        @app.post("/finish/retry")
+        def finish_retry():
+            """Make the report again (the saved run is not touched)."""
+            if self.finish_state["stage"] != "error" or self.on_retry is None:
+                return {"ok": False}
+            threading.Thread(target=self.on_retry, daemon=True, name="report-retry").start()
+            return {"ok": True}
+
+        @app.get("/report")
+        def report_home():
+            return RedirectResponse("/report/report.html")
+
+        @app.get("/report/{name}")
+        def report_file(name: str):
+            """This run's report and its files (the report's CSV links are relative)."""
+            if name == "alive":
+                self.last_ping = time.monotonic()
+                return {"ok": True}
+            return self._serve_file(self.run_folder, name)
+
+        @app.post("/report/close")
+        def report_close():
+            self.closed.set()
+            return {"ok": True}
+
+        @app.get("/last/{name}")
+        def last_file(name: str):
+            """View Last Report: the newest report.html in outputs/."""
+            return self._serve_file(self._last_report_folder(), name)
 
         @app.get("/map")
         def map_stream():
@@ -693,6 +854,7 @@ class CityApp:
     def start(self, port: int = 8010) -> None:
         """Serve the page in a background thread (the drive loop keeps the main thread)."""
         import uvicorn
+        self.port = port
         config = uvicorn.Config(self.app, host="0.0.0.0", port=port, log_level="warning")
         self._server = uvicorn.Server(config)
         threading.Thread(target=self._server.run, daemon=True, name="city-app").start()

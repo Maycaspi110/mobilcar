@@ -701,6 +701,9 @@ class Demo30Pipeline(asg_engine.AsgPipeline):
             w.writerows(self.metric_rows)
 
 
+_OFFLINE_STOP = {"on": False}      # 02-01: the app's Finish Drive ends a replay (run_offline) as it ends a live run
+
+
 def _install_demo9(cfg_path: Path) -> None:
     mg = demo17.load_demo17(str(cfg_path))
     if mg is not None:
@@ -776,7 +779,12 @@ def run_offline(
 
     idx = 0
     clock0 = None                                               # realtime: (wall clock, run time) at the start
+    cmd_log = []                                                # 02-01: this replay's own commands.csv
+    last_cmd = (50.0, 0.0)
+    _OFFLINE_STOP["on"] = False
     while True:
+        if _OFFLINE_STOP["on"]:                                 # the app's Finish Drive on a replay
+            break
         ok, frame = cap.read()
         if not ok:
             break
@@ -784,6 +792,8 @@ def run_offline(
             if idx not in rows or rows[idx][1] != 1:
                 if idx in rows and d30.odometry is not None:     # as live: the odometry sees every camera frame
                     d30.on_camera_frame(d30._base_pipe.crop(frame), rows[idx][0])
+                if idx in rows:
+                    cmd_log.append((rows[idx][0], idx, last_cmd[0], last_cmd[1], 0))
                 idx += 1
                 continue
             t = rows[idx][0]
@@ -799,12 +809,25 @@ def run_offline(
             if lag > 0:
                 time.sleep(lag)
         res = d30.step(frame, t, render=render_overlay)
+        last_cmd = (float(res.command.wheel), float(res.command.speed))
+        cmd_log.append((t, idx, last_cmd[0], last_cmd[1], 1))
         if writer is not None:
             writer.write(res.overlay)
         idx += 1
+    staged = city_app is not None and hasattr(city_app, "set_stage") and _OFFLINE_STOP["on"]
+    if staged:
+        city_app.set_stage("saving")
+        city_app.run_folder = out_dir
     cap.release()
     if writer is not None:
         writer.release()
+    if out_dir.resolve() != run_dir.resolve():                  # never over the recorded run's own file
+        with (out_dir / "commands.csv").open("w", newline="") as f:
+            wr = csv.writer(f)
+            wr.writerow(["time", "frame", "wheel", "speed", "processed"])
+            wr.writerows(cmd_log)
+    if staged:
+        city_app.set_stage("odometry")
     d30.close_and_save(out_dir)
     if d30.city_trace and city_script:
         with (out_dir / "city_trace.csv").open("w", newline="") as f:
@@ -876,6 +899,8 @@ def main() -> None:
     board_cm = (float(args.board_cm[0]), float(args.board_cm[1])) if args.board_cm else None
 
     if args.video is not None:
+        if city_app is not None:                 # 02-01: Finish Drive on a replay: it ends, the report follows
+            city_app.on_finish = lambda: _OFFLINE_STOP.update(on=True)
         out = run_offline(
             args.video,
             args.out,
@@ -900,6 +925,8 @@ def main() -> None:
             odometry=odometry,
         )
         print(f"Demo 30 offline results saved to {out}")
+        if city_app is not None and city_app.finish_pressed:
+            _finish_in_app(city_app, Path(out))
         return
 
     _install_demo9(args.config)
@@ -933,6 +960,8 @@ def main() -> None:
     pin_drive()
     orig_factory = asg_engine.make_pipeline
     run_folder = None
+    if city_app is not None:
+        pipeline.STAGE_HOOK["fn"] = _app_stage_hook(city_app)
     try:
         asg_engine.make_pipeline = lambda _cfg: d30
         if args.label:
@@ -954,10 +983,80 @@ def main() -> None:
         )
     finally:
         asg_engine.make_pipeline = orig_factory
+        pipeline.STAGE_HOOK["fn"] = None
         if run_folder is not None:
+            if city_app is not None:
+                city_app.run_folder = Path(run_folder)
+                city_app.set_stage("odometry")
             d30.close_and_save(run_folder)
             print(f"Demo 30 detection log & map saved in {run_folder}")
-            _report_after_drive(Path(run_folder))
+            if city_app is not None:                 # 02-01: the report in the app's tab, the app kept until then
+                _finish_in_app(city_app, Path(run_folder))
+            else:
+                _report_after_drive(Path(run_folder))
+        elif city_app is not None and city_app.finish_pressed:
+            city_app.set_stage("error", "The run ended before anything was saved.")
+            _serve_until_closed(city_app, wait_s=120)
+
+
+def _app_stage_hook(city_app):
+    """pipeline.run_live's end ("stopping", "saving", "saved") -> the Finish Drive screen."""
+    names = {"stopping": "stopping", "saving": "saving", "saved": "saving"}
+    return lambda s: city_app.set_stage(names.get(s, s))
+
+
+def _make_report(city_app, folder: Path) -> None:
+    """report.html by the report program in a low-priority process (the drive is over); up to 3 minutes."""
+    import subprocess
+    city_app.set_stage("report")
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
+    try:
+        p = subprocess.run([sys.executable, str(ROOT / "tools" / "run_report_html.py"), str(folder)],
+                           creationflags=flags, capture_output=True, text=True, timeout=180)
+        if p.returncode != 0 or not (folder / "report.html").exists():
+            last = (p.stderr or "").strip().splitlines()
+            raise RuntimeError(last[-1] if last else f"exit code {p.returncode}")
+        city_app.set_stage("ready")
+        print(f"Run report: {folder / 'report.html'}")
+    except subprocess.TimeoutExpired:
+        city_app.set_stage("error", "Making the report took more than 3 minutes.")
+    except Exception as e:                                   # shown in the app, with Retry
+        city_app.set_stage("error", f"The report could not be made ({e}).")
+
+
+def _finish_in_app(city_app, folder: Path) -> None:
+    city_app.run_folder = folder
+    city_app.on_retry = lambda: _make_report(city_app, folder)
+    _make_report(city_app, folder)
+    _serve_until_closed(city_app)
+
+
+def _serve_until_closed(city_app, wait_s: float = 1800.0) -> None:
+    """The app stays up after the drive until the report is open and is closed (Close Report), its tab has been
+    closed for 5 minutes, or nobody opened it in WAIT_S; Ctrl+C ends it at once. The report is served from
+    localhost, so the car's Wi-Fi is not needed. No page open at all: the report opens in the browser."""
+    import webbrowser
+    t0 = time.monotonic()
+    opened = False
+    print("The app stays open with the report (Close Report in the report, or Ctrl+C, ends it).")
+    try:
+        while not city_app.closed.is_set():
+            time.sleep(0.5)
+            now = time.monotonic()
+            ready = city_app.finish_state["stage"] == "ready"
+            if ready and not opened and not city_app.report_seen.is_set() and now - city_app.last_poll > 5.0:
+                webbrowser.open(f"http://localhost:{city_app.port}/report/report.html")
+                opened = True
+            if city_app.report_seen.is_set():
+                if now - city_app.last_ping > 300.0:
+                    break
+            elif now - t0 > wait_s:
+                break
+    except KeyboardInterrupt:
+        pass
+    city_app.stop()
 
 
 def _report_after_drive(folder: Path) -> None:
