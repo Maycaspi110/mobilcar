@@ -11,12 +11,16 @@ the emergency stop) are untouched and always come first.
    and the map's pose at that moment in the map's frame (the map's frame is the frame of the first lap; a visual
    fix moves the car on the map, not the map, so home stays where it is). Reference views: the camera's SIFT
    features at 0, 3, 6 and 9 cm of travel from home. Home never moves by itself, not at a lap's end either.
-2. Passing home. Counted only when ALL hold: a reference view matches (>= 40 RANSAC inliers, the view turned
-   <= 20 deg: the same place AND the same direction), the car drove forward, about a lap since the last pass (raw
-   distance >= max(1 m, 60 % of the learned lap), >= 3 s), the raw turn since then is a whole number of turns
-   (+-25 %), and the car is near home (<= 40 cm along the learned lap, or <= 60 cm raw before the lap is known).
-   Not on heading 0 alone. One pass = the inlier peak (a pass is never counted twice). Each pass keeps the RAW
-   turn and the raw position against the reference view's, before any map correction, and the map's.
+2. Passing home (automatic: wherever the car was put, on a straight or in a turn; no marker, no map learned before,
+   no fixed distance or time). A candidate needs ALL of: a reference view matches (>= 40 RANSAC inliers, the view
+   turned <= 20 deg: the same place AND the same direction), the car drives forward, the raw heading has turned a
+   whole number of times since home / the last pass (+-25 %; never 0 deg alone), and the car is near: raw position
+   within max(20 cm, 25 % of the distance driven since the last pass: raw drift grows with it) or, once a lap is
+   learned, <= 40 cm from home along it. Then the ROAD'S SHAPE is checked: the raw heading over the next 40 cm must
+   match the heading over the 40 cm after home (RMS <= 35 deg, set on run 18:32 only). One pass = the view's inlier
+   peak; candidates are checked side by side, the first confirmed counts and drops the others (never twice). Each
+   pass keeps the RAW turn and the raw position against the reference view's, before any map correction, and the
+   map's; home_at_m = the raw travel at home (the matched view's offset taken off).
 3. Return Home (asked in the app). Where the car is on the learned lap, the distance left ALONG the lap in the
    driving direction (never across the board's middle), the speed it would command: the drive's speed, then
    slower in the last 40 cm, stop when the distance left is the stopping distance (speed x (delay + braking) +
@@ -50,11 +54,13 @@ class HomeConfig:
     min_inliers: int = 40                       # StartView.MIN_INLIERS: a return to a view
     max_img_turn_deg: float = 20.0              # the view must face the way the reference does
     window_m: float = 0.40                      # look for home this close along the lap (ahead or just passed)
-    near_raw_m: float = 0.60                    # before the lap is learned: this close in raw position
-    min_lap_m: float = 1.0
-    min_lap_frac: float = 0.6
-    min_time_s: float = 3.0
-    turn_tol: float = 0.25                      # whole turns +- this share of a turn
+    raw_near_min_m: float = 0.20                # raw position near the last pass (or home): this close, and more
+    raw_near_frac: float = 0.25                 # ... with the distance driven since (raw drift grows with it)
+    turn_tol: float = 0.25                      # whole turns +- this share of a turn (no fixed distance or time)
+    prof_m: float = 0.40                        # the road's shape after home: heading over this much travel
+    geo_tol_deg: float = 35.0                   # RMS heading difference allowed between the two shapes: set on run
+                                                # 18:32 only (16 true returns from 8 artificial starts: 2.4-33.9 deg,
+                                                # the car weaves in its lane); a look-alike place seen there: 50 deg
     shown_s: float = 2.0                        # "Home Detected" stays on the page this long
     # return
     latency_s: float = 0.30                     # command -> the car acts (base_pipe.latency_s() on the car)
@@ -95,7 +101,11 @@ class HomeTracker:
         self.message = ""
         self._msg_until = -1.0
         self._peak = None
+        self._checks: list[dict] = []           # home views seen: the road's shape after each is being checked
+        self.rejected: list[dict] = []          # home views whose road shape did not match (not counted)
+        self.home_prof: list[tuple] = []        # (raw travel from home, raw heading from home's)
         self._last = None                       # (t, raw_dist, raw yaw) at home or the last pass
+        self._last_xy = None                    # raw position at home or the last pass
         self._n = 0
         self._geo_id = None
         self._geo = None
@@ -121,13 +131,19 @@ class HomeTracker:
         self.d_home = float(raw_dist)
         self.refs = []
         self._peak = None
+        self._checks = []
+        self.home_prof = [(0.0, 0.0)]
         self._last = (t, float(raw_dist), float(raw[2]))
+        self._last_xy = np.array(raw[:2], float)
         self.home_idx = None
         self._geo_id = None
         self._say("Home set", t)
         return ""
 
     def _collect_refs(self, t, frame, learner, raw, raw_dist, feats_of) -> None:
+        dd = raw_dist - self.d_home                   # the road's shape after home: heading vs travel
+        if dd <= self.cfg.prof_m + 0.12 and dd > self.home_prof[-1][0] + 0.005:
+            self.home_prof.append((float(dd), float(raw[2] - self.home_raw[2])))
         at = self.cfg.ref_at_m
         k = len(self.refs)
         if k >= len(at) or raw_dist - self.d_home > at[-1] + 0.05:
@@ -174,6 +190,7 @@ class HomeTracker:
         geo = self._lap_geo(lap)
         a = self.along(learner.pose) if geo is not None else None
         self.s_car, self.d_rem = (a[0], a[1]) if a is not None else (None, None)
+        self._road_shape(raw, raw_dist)
         self._passing(t, frame, learner, raw, raw_dist, v, feats_of, a)
         self._relocalize(t, frame, learner, raw_dist, map_ok and geo is not None, feats_of)
         if self.auto_return and geo is not None and self.mode in (None, "HOME REACHED"):
@@ -204,20 +221,20 @@ class HomeTracker:
         if not self.refs or self._last is None:
             return
         t0, d0, yaw0 = self._last
-        lap_m = float(getattr(learner, "lap_distance", 0.0) or 0.0)
+        # a lap: the raw heading has turned a whole number of times since home / the last pass (not 0 deg alone:
+        # the view and the road's shape must agree too), and the car is near where it was then: raw position within
+        # a drift bound that grows with the distance driven, or on the learned lap near home. No fixed distance.
         turns = abs(raw[2] - yaw0) / (2 * math.pi)
         k = round(turns)
-        if a is not None:
-            near = a[1] <= c.window_m or (self._geo[2] - a[1]) <= c.window_m
-        else:
-            near = math.hypot(raw[0] - self.home_raw[0], raw[1] - self.home_raw[1]) <= c.near_raw_m
-        ok = (raw_dist - d0 >= max(c.min_lap_m, c.min_lap_frac * lap_m) and t - t0 >= c.min_time_s
-              and (v is None or v > -0.01) and k >= 1 and abs(turns - k) <= c.turn_tol and near)
+        raw_near = float(np.hypot(*(np.asarray(raw[:2]) - self._last_xy))) <= max(
+            c.raw_near_min_m, c.raw_near_frac * (raw_dist - d0))
+        map_near = a is not None and (a[1] <= c.window_m or (self._geo[2] - a[1]) <= c.window_m)
+        ok = (v is None or v > -0.01) and k >= 1 and abs(turns - k) <= c.turn_tol and (raw_near or map_near)
         if not ok:
             self.live_conf = 0.0
             self.inl_now = 0                                # no stale match: only this frame's counts
             if self._peak is not None:
-                self._confirm(self._peak)
+                self._candidate(self._peak)
             return
         feats, looked = self._feats(frame, t, feats_of, learner)
         if not looked:
@@ -232,9 +249,44 @@ class HomeTracker:
                               "map": np.array(learner.pose, float), "d": float(raw_dist), "k": k,
                               "conf": self.live_conf}
         elif self._peak is not None and inl < 0.6 * self._peak["inl"]:
-            self._confirm(self._peak)
+            self._candidate(self._peak)
 
-    def _confirm(self, p) -> None:
+    def _candidate(self, p) -> None:
+        """The home view's peak: home if the road's shape after it matches the shape after home (checked on)."""
+        self._peak = None
+        self._checks.append({"p": p, "prof": [(0.0, 0.0)]})
+
+    def _road_shape(self, raw, raw_dist) -> None:
+        for ck in list(self._checks):
+            if ck in self._checks:                # a pass confirmed this frame drops the others
+                self._check_one(ck, raw, raw_dist)
+
+    def _check_one(self, ck, raw, raw_dist) -> None:
+        p = ck["p"]
+        dd = raw_dist - p["d"]
+        if dd > ck["prof"][-1][0] + 0.005:
+            ck["prof"].append((float(dd), float(raw[2] - p["raw"][2])))
+        off = self.refs[p["ref"]]["d"] - self.d_home             # the view matched was taken this far after home
+        span = min(self.cfg.prof_m, self.home_prof[-1][0] - off)
+        if dd < span or span < 0.1:
+            if span < 0.1:                                        # too little of home's shape known: view alone
+                self._checks.remove(ck)
+                self._confirm(p, None)
+            return
+        hd, hy = np.array(self.home_prof).T
+        cd, cy = np.array(ck["prof"]).T
+        g = np.arange(0.02, span + 1e-9, 0.02)
+        home = np.interp(off + g, hd, hy) - np.interp(off, hd, hy)
+        now = np.interp(g, cd, cy)
+        rms = float(np.degrees(np.sqrt(np.mean((now - home) ** 2))))
+        self._checks.remove(ck)
+        if rms <= self.cfg.geo_tol_deg:
+            self._confirm(p, rms)
+        else:
+            self.rejected.append({"t": round(p["t"], 3), "inliers": p["inl"], "road_shape_rms_deg": round(rms, 1),
+                                  "raw_dist_m": round(p["d"], 3)})
+
+    def _confirm(self, p, rms=None) -> None:
         """A pass of home, at its inlier peak. Measured against the reference view that matched: raw turn since
         home vs whole turns + the view's rotation, raw and map position vs where that view was taken."""
         self._peak = None
@@ -253,15 +305,20 @@ class HomeTracker:
                "raw_closure_cm": round(float(np.hypot(*(p["raw"][:2] - r["raw"][:2]))) * 100, 1),
                "map_pos_err_cm": round(float(np.hypot(*(p["map"][:2] - r["map"][:2]))) * 100, 1),
                "map_heading_err_deg": round(math.degrees(_wrap(p["map"][2] - (r["map"][2] + p["turn"]))), 2),
-               "conf": round(p["conf"], 2), "raw_dist_m": round(p["d"], 3)}
+               "conf": round(p["conf"], 2), "raw_dist_m": round(p["d"], 3),
+               "home_at_m": round(p["d"] - (r["d"] - self.d_home), 3),   # raw travel when at home (view's offset)
+               "road_shape_rms_deg": None if rms is None else round(rms, 1)}
         self.passes.append(row)
         self._last = (p["t"], p["d"], float(p["raw"][2]))
+        self._last_xy = np.array(p["raw"][:2], float)
+        self._checks = []                         # the other views of this pass: the same pass, not counted again
+        self._peak = None
         self._say("Home Detected", p["t"])
         rt = self.returns[-1] if self.returns else None
         if rt is not None and rt.get("visual_err_cm") is None and rt.get("stop_at_m") is not None \
                 and abs(p["d"] - rt["stop_at_m"]) < 1.5:
             # replays: the car drove on; where it would have stopped vs where the camera saw home
-            rt["visual_err_cm"] = round((rt["stop_at_m"] - p["d"]) * 100, 1)
+            rt["visual_err_cm"] = round((rt["stop_at_m"] - row["home_at_m"]) * 100, 1)
 
     # ------------------------------------------------------------------------------------------------ return
     def command(self, cmd: str) -> str:
@@ -462,7 +519,8 @@ class HomeTracker:
         return {"state": self.state(), "reason": self.reason, "message": self.message if t < self._msg_until else "",
                 "shadow": True, "home_xy": None if self.home_map is None else [float(self.home_map[0]), float(self.home_map[1])],
                 "refs": len(self.refs), "dist_cm": None if self.d_rem is None else round(self.d_rem * 100, 1),
-                "passes": len(self.passes), "conf": round(max(self.live_conf, 0.0), 2),
+                "passes": len(self.passes), "rejected": len(self.rejected), "checking": bool(self._checks),
+                "conf": round(max(self.live_conf, 0.0), 2),
                 "last_conf": None if last is None else last["conf"], "last": last,
                 "rth_speed": self.rth_speed, "refused": self.refused,
                 "returns": len(self.returns), "last_return": self.returns[-1] if self.returns else None,
@@ -472,7 +530,8 @@ class HomeTracker:
     def save(self, folder) -> None:
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
-        for name, rows in (("home_passes.csv", self.passes), ("home_returns.csv", self.returns),
+        for name, rows in (("home_passes.csv", self.passes), ("home_rejected.csv", self.rejected),
+                           ("home_returns.csv", self.returns),
                            ("home_reloc.csv", self.reloc_eps)):
             keys = []
             for r in rows:

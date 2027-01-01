@@ -498,6 +498,11 @@ class MapPainter:
             house = np.array([[hx - 7, hy + 6], [hx - 7, hy - 2], [hx, hy - 9], [hx + 7, hy - 2], [hx + 7, hy + 6]], np.int32)
             cv2.fillPoly(img, [house], (80, 200, 250), cv2.LINE_AA)
             cv2.rectangle(img, (hx - 2, hy + 1), (hx + 2, hy + 6), (28, 15, 7), -1)
+            hm = reading.get("home") or {}
+            if hm.get("message") == "Home Detected":          # a verified return: a ring round the house
+                cv2.circle(img, (hx, hy), 16, (94, 197, 34), 2, cv2.LINE_AA)
+                cv2.putText(img, f"Home Detected ({hm.get('passes', 0)})", (hx + 20, hy + 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (94, 197, 34), 1, cv2.LINE_AA)
         if closed:
             label = f"Learned lap {reading.get('lap_cm') or 0:.0f} cm  -  localized by sight"
         else:

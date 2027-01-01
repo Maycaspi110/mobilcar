@@ -32,6 +32,61 @@ untouched.
      without recognising a place, the app shows Localization Lost and the car stays stopped.
    - It never drives blind and never reverses on an estimate.
 
+## Automatic home (2027-01-01, second step)
+The car is put down anywhere on the track, on a straight or in a turn, and started. Where it started is home, learned
+anew in every run. There are no markers, no QR, no GPS, no outside camera and no manual setting.
+- **Home data:**
+  - (0, 0) and heading 0 in the raw odometry;
+  - 4 camera views (SIFT features) from the first 9 cm;
+  - the road's shape: the raw heading over the first 40 cm.
+- **A return is counted when all of these hold:**
+  - the camera sees a home view (≥ 40 inliers, the same direction);
+  - the car is driving forward;
+  - the raw heading has turned a whole number of times (±25 %);
+  - the raw position is near the start, within a drift bound that grows with the distance driven (25 %, at least
+    20 cm); or, once a lap is learned, the car is ≤ 40 cm from home along it;
+  - after the view's peak, the heading over the next 40 cm matches the road's shape after home (RMS ≤ 35°).
+- **Not used:** heading 0° alone, and any fixed distance or time.
+- **The first return can be found at the end of the first lap**, before the map has learned the lap.
+- **The map:** the house is drawn where home is, and a green ring with "Home Detected (n)" marks each verified return.
+  While the road's shape is being checked, the app says so.
+
+### Test with artificial starts ([tools/home_eval.py](../tools/home_eval.py))
+- **Starts:** in each recorded run, 4 frames on straights and 4 in the middle of turns are treated as if the car had been
+  put down there. From each, a fresh odometry with no prior map and no future frames runs for 2.4 laps.
+- **Reference (scoring only):** the same run replayed from its first frame, localized on the lap it learned. It uses the
+  future, and it comes from the car's own camera, not an outside measurement.
+- **Scoring:**
+  - a hit is a return detected within 25 cm along the lap;
+  - a miss is a true return with no detection;
+  - a false detection is one more than 25 cm from any true return. Those seen here were real returns detected 28 to 39 cm
+    off; each counts as both a miss and a false detection.
+- **Calibration and test were kept apart:** the road-shape tolerance was set on run 18:32 only, and the other runs are
+  the test.
+
+| runs | starts | true returns | found | missed | false | first lap | error (cm): median / p90 / max |
+|---|---|---|---|---|---|---|---|
+| 18:32 (calibration) | 8 | 16 | 16 (100 %) | 0 | 0 | 8/8 | 2.0 / 5.3 / 17.9 |
+| 6 test runs | 44 | 81 | 65 (80.2 %) | 16 | 3 | 35/44 | 4.0 / 13.4 / 19.0 |
+| test without 17:16 | 36 | 68 | 62 (91.2 %) | 6 | 2 | 33/36 | 4.0 / 13.0 / 17.1 |
+
+Per test run:
+
+| run | found | missed | false | first lap | median error (cm) |
+|---|---|---|---|---|---|
+| 31-12 18:34 | 16/16 | 0 | 0 | 100 % | 6.2 |
+| 30-12 18:05 | 16/16 | 0 | 0 | 100 % | 4.9 |
+| 30-12 12:49 | 4/4 | 0 | 0 | 100 % | 4.5 |
+| 30-12 15:09 | 14/16 | 2 | 2 (at 28 and 39 cm) | 87.5 % | 3.6 |
+| 30-12 15:56 | 12/16 | 4 | 0 | 75 % | 2.0 |
+| 30-12 17:16 | 3/13 | 10 | 1 (at 32 cm) | 25 % | 4.0 |
+
+- **Straights and turns:** starts on straights were found 35 of 41 times, starts in turns 30 of 40.
+- **Sign of the error:** the mean signed error is −0.4 cm, so there is no bias.
+- **Run 17:16:** the car kept losing the lane, and the raw heading measured only 0.26 of a turn for a whole lap. There, the
+  whole-turn test stops the detection, so the result is misses, not false detections.
+- **Run 15:09:** the reference itself is weak (its map was 35 to 58 cm from home in the first check).
+
 ## App
 The Live Odometry card has:
 - Return Home / Set Home / Cancel buttons;

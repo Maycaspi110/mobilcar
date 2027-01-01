@@ -396,7 +396,8 @@ function homeDash(h){
   if(!h){ for(const k of ['h_state','h_dist','h_passes','h_conf','h_rth']) put(k, null); return; }
   const NAME = {'LEARNING':'Learning','TRACKING':'Tracking','HOME DETECTED':'Home Detected','RETURNING HOME':'Returning Home',
     'RELOCALIZING':'Relocalizing','HOME REACHED':'Home Reached','LOST':'Localization Lost'};
-  put('h_state', (NAME[h.state] || h.state) + (h.message && h.message !== NAME[h.state] ? ' &middot; ' + h.message : ''));
+  put('h_state', (NAME[h.state] || h.state) + (h.message && h.message !== NAME[h.state] ? ' &middot; ' + h.message : '')
+      + (h.checking ? ' &middot; home view seen, checking the road shape' : ''));
   put('h_dist', h.dist_cm === null ? null : h.dist_cm.toFixed(0) + ' cm along the lap');
   put('h_passes', h.passes + (h.last ? ' &middot; last: raw turn error ' + h.last.raw_heading_err_deg.toFixed(1) + ' &#176;, raw closure '
       + h.last.raw_closure_cm.toFixed(0) + ' cm' : ''));
