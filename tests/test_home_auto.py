@@ -117,3 +117,31 @@ def test_after_the_first_lap_home_is_confirmed_before_the_car_reaches_it():
         assert second["method"] == "approach" and second["confirm_gap_cm"] < 0      # confirmed before home
         assert second["t_confirm"] < second["t_detect"]
         assert abs(second["home_at_m"] - truth[1]) < 0.03
+
+
+def test_return_home_with_home_confirmed_ahead_stops_before_home_not_past_it():
+    """02-01: Return Home pressed; home confirmed ahead by the camera at raw travel h: the car slows and the stop
+    (where it is + the stopping distance) falls at home, never past it. Only with Return Home pressed."""
+    for v in (0.10, 0.16, 0.25):
+        tr = HomeTracker()
+        tr._geo = (None, None, 3.0)
+        tr.mode = "RETURNING HOME"
+        tr._ret = {"n": 1, "t_start": 0.0, "d_start": 0.0, "relocs": 0}
+        h = 2.0
+        tr._early = {"h": h, "t_confirm": 0.0, "d_confirm": 1.5, "rms": 5.0}
+        d, t = 1.55, 0.0
+        speeds = []
+        while tr.mode == "RETURNING HOME" and d < h + 0.2:
+            tr._return(t, None, d, v, True, 20.0, True, (0.0, 1.0))
+            speeds.append(tr.rth_speed)
+            d += v * 0.04
+            t += 0.04
+        assert tr.mode == "HOME REACHED", v
+        rt = tr.returns[-1]
+        assert rt["stopped_by"] == "camera ahead"
+        assert h - 0.03 <= rt["stop_at_m"] <= h + 1e-6, (v, rt["stop_at_m"])       # at home, not past it
+        assert min(speeds[:-1]) < 20.0                                              # it slowed down first
+    idle = HomeTracker()                                                            # no Return Home: nothing
+    idle._early = {"h": 2.0, "t_confirm": 0.0, "d_confirm": 1.5, "rms": 5.0}
+    idle._return(0.0, None, 1.9, 0.16, True, 20.0, True, (0.0, 1.0))
+    assert idle.rth_speed is None and idle.mode is None

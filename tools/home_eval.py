@@ -149,9 +149,16 @@ def one_start(run: Path, ref, f0: int, laps: float, s, L, prog):
         i = int(np.searchsorted(t_of, p["t"]))
         i = min(i, len(s) - 1)
         off = (p["raw_dist_m"] - p["home_at_m"])          # the matched view was taken this far after home
-        e = ((s[i] - s[f0]) + L / 2) % L - L / 2 - off
+        base = ((s[i] - s[f0]) + L / 2) % L - L / 2
+        e = base - off
+        # 02-01: both home estimates scored on the same pass (the choice between them: calibration run only)
+        alt = {k: (None if p.get(f"home_at_{k}_m") is None else float(base - (p["raw_dist_m"] - p[f"home_at_{k}_m"])))
+               for k in ("peak", "centroid")}
         passes.append({"t": p["t"], "k": int(round((prog[i] - prog[f0]) / L)), "err_m": float(e), "inliers": p["inliers"],
-                       "shape": p["road_shape_rms_deg"], "raw_heading_err_deg": p["raw_heading_err_deg"]})
+                       "shape": p["road_shape_rms_deg"], "raw_heading_err_deg": p["raw_heading_err_deg"],
+                       "err_peak_m": alt["peak"], "err_centroid_m": alt["centroid"], "method": p.get("method"),
+                       "confirm_gap_cm": p.get("confirm_gap_cm"),
+                       "t_detect": p.get("t_detect"), "t_confirm": p.get("t_confirm")})
     # a return counts only with room after it to be confirmed (the view's peak, then 40 cm of road shape)
     n_true = int((prog[f - 1] - prog[f0] - 0.3 * L) // L)
     passes = [q for q in passes if q["k"] <= n_true or abs(q["err_m"]) > MATCH_M]
@@ -175,12 +182,12 @@ def evaluate(run: Path, out: Path, n: int, laps: float) -> dict:
             rows.append({"run": run.name, "start_frame": int(f0), "start": kind, "lap": k,
                          "result": "hit" if q else "miss", "err_cm": None if q is None else round(q["err_m"] * 100, 1),
                          "t": None if q is None else q["t"], "inliers": None if q is None else q["inliers"],
-                         "road_shape_rms_deg": None if q is None else q["shape"]})
+                         "road_shape_rms_deg": None if q is None else q["shape"], **_extra(q)})
         for q in passes:
             if id(q) not in used:
                 rows.append({"run": run.name, "start_frame": int(f0), "start": kind, "lap": int(q["k"]), "result": "false",
                              "err_cm": round(q["err_m"] * 100, 1), "t": q["t"], "inliers": q["inliers"],
-                             "road_shape_rms_deg": q["shape"]})
+                             "road_shape_rms_deg": q["shape"], **_extra(q)})
         summary["starts"].append({"frame": int(f0), "kind": kind, "true_returns": n_true, "passes": len(passes),
                                   "rejected_by_road_shape": rej, "frames": frames,
                                   "rejected_rms_deg": [x["road_shape_rms_deg"] for x in rejected],
@@ -195,6 +202,21 @@ def evaluate(run: Path, out: Path, n: int, laps: float) -> dict:
     return summary
 
 
+def _med(v):
+    v = [abs(x) for x in v if x is not None]
+    return round(float(np.median(v)), 1) if v else None
+
+
+def _extra(q) -> dict:
+    """02-01: the pass's other columns: both home estimates, how it was confirmed, detection / confirmation."""
+    if q is None:
+        return {"err_peak_cm": None, "err_centroid_cm": None, "method": None, "confirm_gap_cm": None,
+                "t_detect": None, "t_confirm": None}
+    cm = lambda v: None if v is None else round(v * 100, 1)
+    return {"err_peak_cm": cm(q["err_peak_m"]), "err_centroid_cm": cm(q["err_centroid_m"]), "method": q["method"],
+            "confirm_gap_cm": q["confirm_gap_cm"], "t_detect": q["t_detect"], "t_confirm": q["t_confirm"]}
+
+
 def score(rows) -> dict:
     hits = [r for r in rows if r["result"] == "hit"]
     true = [r for r in rows if r["result"] in ("hit", "miss")]
@@ -207,6 +229,12 @@ def score(rows) -> dict:
             "err_cm_mean_abs": round(float(np.mean(e)), 1) if e else None,
             "err_cm_median_abs": round(float(np.median(e)), 1) if e else None,
             "err_cm_max_abs": round(float(np.max(e)), 1) if e else None,
+            "err_peak_cm_median_abs": _med([r.get("err_peak_cm") for r in hits]),
+            "err_centroid_cm_median_abs": _med([r.get("err_centroid_cm") for r in hits]),
+            "confirmed_ahead": sum(1 for r in hits if r.get("method") == "approach"),
+            "confirm_gap_cm_median": (None if not [r for r in hits if r.get("confirm_gap_cm") is not None] else
+                                      float(np.median([r["confirm_gap_cm"] for r in hits
+                                                       if r.get("confirm_gap_cm") is not None]))),
             "by_start": {k: {"true": sum(1 for r in true if r["start"] == k),
                              "hits": sum(1 for r in hits if r["start"] == k),
                              "false": sum(1 for r in rows if r["result"] == "false" and r["start"] == k)}

@@ -60,7 +60,9 @@ class HomeConfig:
     prof_m: float = 0.40                        # the road's shape after home: heading over this much travel
     approach_at_m: tuple = (0.40, 0.30, 0.20, 0.10)   # approach views: this far BEFORE home (from the first lap)
     approach_agree_m: float = 0.06              # two approach views must predict home this close together
-    home_estimate: str = "peak"                 # home's place from the view's "peak" frame or the "centroid" of all
+    home_estimate: str = "centroid"             # home's place from the view's "peak" frame or the "centroid" of all
+                                                # its matches (02-01: chosen on 18:32 only, 16 returns: median error
+                                                # 2.0 cm centroid vs 2.5 cm peak; the test runs were not looked at)
     geo_tol_deg: float = 35.0                   # RMS heading difference allowed between the two shapes: set on run
                                                 # 18:32 only (16 true returns from 8 artificial starts: 2.4-33.9 deg,
                                                 # the car weaves in its lane); a look-alike place seen there: 50 deg
@@ -133,6 +135,8 @@ class HomeTracker:
         self._preds: list = []                  # predictions of home's raw travel from the approach views
         self._early = None                      # home ahead, confirmed before reaching it
         self._fix = None                        # relocalized: (s on the lap, raw travel then)
+        self._trusted = None                    # 02-01: the last place on the lap while the map was trusted
+        self.reloc_log: list[dict] = []         # 02-01: each relocalization check's landmark matches
 
     # ------------------------------------------------------------------------------------------------ home
     def set_home(self, t, learner, raw, raw_dist, standing: bool = True) -> str:
@@ -556,6 +560,23 @@ class HomeTracker:
             d_rem = 0.0                                   # it was closing in and is now just past home: it is here
         if self._ret is not None and d_rem is not None:
             self._ret["d_last"] = d_rem
+        # 02-01: home confirmed AHEAD by the camera (the approach views + the road's shape before home): the distance
+        # left is the camera's, not the map's: slow down and stop before home, without passing it
+        e = self._early
+        dt = min(0.2, max(0.0, t - self._ret.get("t_prev", t))) if self._ret else 0.0
+        if self._ret is not None:
+            self._ret["t_prev"] = t
+        if e is not None and -0.02 <= e["h"] - raw_dist <= c.approach_m + 0.10:
+            d_ahead = max(0.0, e["h"] - raw_dist)
+            if d_ahead <= stop_d + vv * dt:                  # the next frame would already be too late
+                self._ret.pop("t_prev", None)
+                self._reach(t, raw_dist, d_ahead, stop_d, a, True, by="camera ahead")
+                return
+            frac = min(1.0, max(0.0, (d_ahead - stop_d) / c.approach_m))
+            base = max(0.0, cmd_speed)
+            self.rth_speed = max(min(c.crawl_speed, base), base * math.sqrt(frac)) if base > 0 else 0.0
+            self.reason = f"returning home: home seen ahead, {d_ahead * 100:.0f} cm (slowing)"
+            return
         pk = self._peak
         # the camera: home's view seen (a peak) and already passing (fewer inliers than at the peak): it is here
         seen = pk is not None and d_rem is not None and d_rem < c.visual_stop_m and self.inl_now < 0.9 * pk["inl"]
@@ -585,10 +606,11 @@ class HomeTracker:
         self.rth_speed = max(min(c.crawl_speed, base), base * math.sqrt(frac)) if base > 0 else 0.0
         self.reason = f"returning home: {d_rem * 100:.0f} cm along the lap" + (" (slowing)" if frac < 1 else "")
 
-    def _reach(self, t, raw_dist, d_rem, stop_d, a, seen) -> None:
+    def _reach(self, t, raw_dist, d_rem, stop_d, a, seen, by=None) -> None:
         along = d_rem - stop_d                       # + it would stop short of home, - past it
         off = self.home_off_m or 0.0
         rt = self._ret or {"n": self.requests, "t_start": t, "d_start": raw_dist, "relocs": 0}
+        rt["stopped_by"] = by or ("camera" if seen else "map, not confirmed")
         rt.update({"t_reach": round(t, 3), "time_s": round(t - rt["t_start"], 2),
                    "distance_cm": round((raw_dist - rt["d_start"]) * 100, 1),
                    "stop_dist_cm": round(stop_d * 100, 1), "est_err_cm": round(math.hypot(along, off) * 100, 1),
@@ -618,11 +640,20 @@ class HomeTracker:
                 self._ep["recovered_by_map"] = True
                 self._ep = None
             self._hist.clear()
+            a = self.along(learner.pose)
+            if a is not None:
+                self._trusted = (a[0], float(raw_dist))     # 02-01: the last trusted place on the lap
             return
         if self._ep is None:
+            tr = getattr(self, "_trusted", None)
             self._ep = {"n": len(self.reloc_eps) + 1, "t_start": round(t, 3), "success": False, "t_success": None,
-                        "checks": 0, "returning": self.mode is not None}
+                        "checks": 0, "returning": self.mode is not None,
+                        # 02-01: dead reckoning along the lap from the last trusted place (for the match log)
+                        "s0_cm": None if tr is None else round(tr[0] * 100, 1),
+                        "d0_m": None if tr is None else round(tr[1], 3)}
             self.reloc_eps.append(self._ep)
+            self.reloc_log.append({"n": self._ep["n"], "t_start": t, "s0": None if tr is None else tr[0],
+                                   "d0": None if tr is None else tr[1], "L": self._geo[2], "checks": []})
         returning = self.mode is not None
         period = c.reloc_period_s if returning else c.reloc_watch_period_s
         if t - self._reloc_t < period or self._ep["success"]:
@@ -638,10 +669,17 @@ class HomeTracker:
             return
         sv = learner.start_view
         best = None
+        seen = []                                           # 02-01: every landmark that matched (the match log)
         for lm in lms:
             m = sv.match_features(feats, lm["ref"])
-            if m is not None and m[0] >= c.reloc_min_inliers and (best is None or m[0] > best[0]):
-                best = (int(m[0]), lm, float(m[1]))
+            if m is not None and m[0] >= c.reloc_min_inliers:
+                al = self.along(lm["pose"][:2])
+                seen.append((round(al[0], 3) if al else None, round(float(lm["pose"][0]), 3),
+                             round(float(lm["pose"][1]), 3), round(float(lm["pose"][2] + m[1]), 4), int(m[0])))
+                if best is None or m[0] > best[0]:
+                    best = (int(m[0]), lm, float(m[1]))
+        if self.reloc_log and self.reloc_log[-1]["n"] == self._ep["n"]:
+            self.reloc_log[-1]["checks"].append((round(t, 3), round(float(raw_dist), 3), seen))
         if best is None:
             return
         inl, lm, turn = best
@@ -709,3 +747,5 @@ class HomeTracker:
                   "home_map": None if self.home_map is None else [float(v) for v in self.home_map],
                   "requests": self.requests, "auto_return": self.auto_return})
         (folder / "home_summary.json").write_text(json.dumps(s, indent=1, default=str))
+        if self.reloc_log:
+            (folder / "home_reloc_log.json").write_text(json.dumps(self.reloc_log, default=str))

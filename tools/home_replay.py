@@ -24,7 +24,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from tools.vo_replay import CONFIG, rows_of  # noqa: E402
 
 
-def replay(run: Path, out: Path, auto: bool = True) -> dict:
+def replay(run: Path, out: Path, auto: bool = True, home: bool = True) -> dict:
     import cv2
     import numpy as np
     from mobilcar.asg_engine import make_pipeline
@@ -41,7 +41,7 @@ def replay(run: Path, out: Path, auto: bool = True) -> dict:
         orig(*a, **k)
         home_ms.append((time.perf_counter() - t0) * 1000)
 
-    core.home.step = timed
+    core.home.step = timed if home else (lambda *a, **k: None)   # 02-01 --no-home: the odometry alone
     cap = cv2.VideoCapture(str(run / "original.mp4"))
     rows = rows_of(run)
     n, step_ms = 0, []
@@ -63,7 +63,8 @@ def replay(run: Path, out: Path, auto: bool = True) -> dict:
             "odometry_step_ms_mean": round(float(np.mean(step_ms)), 2),
             "rth_ms_mean": round(float(np.mean(home_ms)), 2) if home_ms else None,
             "rth_ms_p95": round(float(np.percentile(home_ms, 95)), 2) if home_ms else None,
-            "auto_return": auto, "config": CONFIG}
+            "odometry_step_ms_p95": round(float(np.percentile(step_ms, 95)), 2),
+            "auto_return": auto, "home": home, "config": CONFIG}
     (folder / "home_replay.json").write_text(json.dumps(info, indent=1))
     return info
 
@@ -73,9 +74,10 @@ def main() -> None:
     ap.add_argument("runs", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=ROOT / "outputs" / "odometry" / "home_replay")
     ap.add_argument("--no-auto", action="store_true", help="do not ask Return Home (passes only)")
+    ap.add_argument("--no-home", action="store_true", help="the odometry without RTH (its cost and effect)")
     a = ap.parse_args()
     for run in a.runs:
-        print(json.dumps(replay(run, a.out, not a.no_auto)))
+        print(json.dumps(replay(run, a.out, not a.no_auto, not a.no_home)))
 
 
 if __name__ == "__main__":
