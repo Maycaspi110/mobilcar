@@ -355,3 +355,23 @@ def test_emergency_also_stops_backing_up_and_the_lane_cannot_undo_a_stop():
     city.command("emergency")
     assert city.apply(50.0, -45.0)[1] == 0.0                   # reverse while going round: stopped
     assert city.apply(100.0, 30.0)[1] == 0.0                   # whatever the lane driver asks
+
+
+def test_many_events_at_once_the_strongest_wins_and_each_must_clear():
+    """02-01: several events at the same time (slow zone + cyclist/crowd + oncoming car + red + pedestrian, then the
+    emergency stop): the car never drives while any stop is on; it moves again only when every stop has cleared,
+    gently, and a slow zone still on keeps it slow."""
+    clk = Clock()
+    city = CityState(CityConfig(pedestrian_s=3.0), clock=clk)
+    for c in ("slow", "oncoming", "crowd", RED, "pedestrian"):
+        city.command(c)
+    for _ in range(25):                                          # one second: stopped all along
+        clk.t += 0.04
+        assert city.apply(50.0, 20.0)[1] == 0.0
+    city.command("emergency")
+    city.command(GREEN)
+    clk.t += 5.0                                                 # the pedestrian has crossed; emergency still on
+    assert city.apply(50.0, 20.0)[1:] == (0.0, "emergency stop")
+    city.command("emergency")                                    # the button toggles it off
+    sp = first_move(city, clk, limit_s=15.0)
+    assert 0.0 < sp <= 15.0                                      # on again, no faster than the slow zone
