@@ -396,8 +396,13 @@ def make(run: Path) -> Path:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run", type=Path)
+    ap.add_argument("--open", action="store_true", help="open the report in the browser when it is made")
     a = ap.parse_args()
-    print(make(a.run))
+    out = make(a.run)
+    print(out)
+    if a.open:
+        import webbrowser
+        webbrowser.open(out.resolve().as_uri())
 
 
 if __name__ == "__main__":

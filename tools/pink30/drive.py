@@ -968,7 +968,7 @@ def _report_after_drive(folder: Path) -> None:
         flags = 0
         if sys.platform == "win32":
             flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
-        subprocess.Popen([sys.executable, str(ROOT / "tools" / "run_report_html.py"), str(folder)],
+        subprocess.Popen([sys.executable, str(ROOT / "tools" / "run_report_html.py"), str(folder), "--open"],
                          creationflags=flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(f"Run report: {folder / 'report.html'} (ready in a few seconds)")
     except Exception as e:                                   # a report must never break the end of a run

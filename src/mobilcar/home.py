@@ -58,6 +58,9 @@ class HomeConfig:
     raw_near_frac: float = 0.25                 # ... with the distance driven since (raw drift grows with it)
     turn_tol: float = 0.25                      # whole turns +- this share of a turn (no fixed distance or time)
     prof_m: float = 0.40                        # the road's shape after home: heading over this much travel
+    approach_at_m: tuple = (0.40, 0.30, 0.20, 0.10)   # approach views: this far BEFORE home (from the first lap)
+    approach_agree_m: float = 0.06              # two approach views must predict home this close together
+    home_estimate: str = "peak"                 # home's place from the view's "peak" frame or the "centroid" of all
     geo_tol_deg: float = 35.0                   # RMS heading difference allowed between the two shapes: set on run
                                                 # 18:32 only (16 true returns from 8 artificial starts: 2.4-33.9 deg,
                                                 # the car weaves in its lane); a look-alike place seen there: 50 deg
@@ -120,6 +123,16 @@ class HomeTracker:
         self._reloc_t = -1e9
         self._ret = None
         self._inputs = None
+        self._track: deque = deque()            # (raw travel, t, raw x, y, yaw, map x, y, yaw): the last 1.5 m
+        self._frames: deque = deque()           # (raw travel, frame) every 2 cm: the last 1.0 m (approach views)
+        self._win: list = []                    # home-view matches in the window: (raw travel, inliers per view)
+        self.approach = None                    # [{"a": m before home, "feats"}] once a pass is confirmed
+        self.appr_prof = None                   # (travel - home's, raw heading - home's) over the 40 cm before home
+        self._appr_todo: list = []              # approach frames still to get their SIFT (one a frame)
+        self._appr_pk: dict = {}                # approach view -> its peak (inliers, raw travel) this pass
+        self._preds: list = []                  # predictions of home's raw travel from the approach views
+        self._early = None                      # home ahead, confirmed before reaching it
+        self._fix = None                        # relocalized: (s on the lap, raw travel then)
 
     # ------------------------------------------------------------------------------------------------ home
     def set_home(self, t, learner, raw, raw_dist, standing: bool = True) -> str:
@@ -187,17 +200,56 @@ class HomeTracker:
         if self.home_raw is None:
             self.set_home(t, learner, raw, raw_dist)
         self._collect_refs(t, frame, learner, raw, raw_dist, feats_of)
+        self._remember(t, frame, learner, raw, raw_dist)
         geo = self._lap_geo(lap)
         a = self.along(learner.pose) if geo is not None else None
         self.s_car, self.d_rem = (a[0], a[1]) if a is not None else (None, None)
-        self._road_shape(raw, raw_dist)
+        self._road_shape(t, raw, raw_dist)
         self._passing(t, frame, learner, raw, raw_dist, v, feats_of, a)
+        self._approach_end(t, raw_dist)
         self._relocalize(t, frame, learner, raw_dist, map_ok and geo is not None, feats_of)
         if self.auto_return and geo is not None and self.mode in (None, "HOME REACHED"):
             since = raw_dist - max(self._last[1] if self._last else 0.0, getattr(self, "_ret_end_d", 0.0))
             if since > 0.5:                                  # replays: ask again half a metre after home
                 self.request(t)
         self._return(t, learner, raw_dist, v, lane_ok, cmd_speed, map_ok and geo is not None, a)
+
+    def _remember(self, t, frame, learner, raw, raw_dist) -> None:
+        tr = self._track
+        if not tr or raw_dist - tr[-1][0] >= 0.005:
+            mp = learner.pose
+            tr.append((float(raw_dist), t, float(raw[0]), float(raw[1]), float(raw[2]),
+                       float(mp[0]), float(mp[1]), float(mp[2])))
+            while raw_dist - tr[0][0] > 1.5:
+                tr.popleft()
+        fr = self._frames
+        if frame is not None and (not fr or raw_dist - fr[-1][0] >= 0.02):
+            fr.append((float(raw_dist), frame))
+            while raw_dist - fr[0][0] > 1.0:
+                fr.popleft()
+        if self._appr_todo:                       # one approach view's SIFT a frame (no burst)
+            a, f = self._appr_todo.pop(0)
+            try:
+                feats = learner.start_view._detect(f)
+            except Exception:
+                feats = None
+            if feats is not None:
+                self.approach = (self.approach or []) + [{"a": a, "feats": feats}]
+
+    def _at(self, d):
+        """The remembered pose at raw travel d: (t, raw x, y, yaw, map x, y, yaw), or None."""
+        tr = self._track
+        if not tr or d < tr[0][0] - 0.01 or d > tr[-1][0] + 0.01:
+            return None
+        arr = np.array(tr)
+        return tuple(float(np.interp(d, arr[:, 0], arr[:, k])) for k in range(1, 8))
+
+    def _heading_rel(self, d0, d1, step=0.02):
+        """Raw heading over [d0, d1] of travel (from the remembered track), minus the heading at d0."""
+        arr = np.array(self._track)
+        g = np.arange(d0, d1 + 1e-9, step)
+        y = np.interp(g, arr[:, 0], arr[:, 4])
+        return g - d0, y - y[0]
 
     def _feats(self, frame, t, feats_of, learner, every: int = 3):
         """The frame's SIFT: the one the map computed this frame if any (free), else every `every` frames."""
@@ -208,13 +260,15 @@ class HomeTracker:
             return None, False
         return feats_of(frame, t), True
 
-    def _match_refs(self, feats, sv):
-        best = None
-        for i, r in enumerate(self.refs):
+    def _match_refs(self, feats, sv, refs=None):
+        """(best (inliers, view turn, index) or None, inliers of every view)."""
+        best, all_ = None, []
+        for i, r in enumerate(self.refs if refs is None else refs):
             m = sv.match_features(feats, r["feats"])
+            all_.append((int(m[0]), float(m[1])) if m is not None else (0, 0.0))
             if m is not None and (best is None or m[0] > best[0]):
                 best = (int(m[0]), float(m[1]), i)
-        return best
+        return best, all_
 
     def _passing(self, t, frame, learner, raw, raw_dist, v, feats_of, a) -> None:
         c = self.cfg
@@ -235,33 +289,134 @@ class HomeTracker:
             self.inl_now = 0                                # no stale match: only this frame's counts
             if self._peak is not None:
                 self._candidate(self._peak)
+            self._win, self._appr_pk, self._preds = [], {}, []
             return
         feats, looked = self._feats(frame, t, feats_of, learner)
         if not looked:
             return
-        m = self._match_refs(feats, learner.start_view) if feats is not None else None
+        m, all_ = self._match_refs(feats, learner.start_view) if feats is not None else (None, [])
         inl, turn, ri = m if m is not None else (0, 0.0, 0)
+        self._win.append((float(raw_dist), [x[0] if abs(math.degrees(x[1])) <= c.max_img_turn_deg else 0
+                                            for x in all_]))
+        if self.approach and self._early is None and feats is not None:
+            self._approach(t, feats, learner.start_view, raw_dist)
         self.inl_now = inl
         self.live_conf = min(1.0, inl / (2.0 * c.min_inliers)) * max(0.0, 1 - abs(math.degrees(turn)) / c.max_img_turn_deg)
         if inl >= c.min_inliers and abs(math.degrees(turn)) <= c.max_img_turn_deg:
             if self._peak is None or inl > self._peak["inl"]:
                 self._peak = {"inl": inl, "turn": turn, "ref": ri, "t": t, "raw": np.array(raw, float),
                               "map": np.array(learner.pose, float), "d": float(raw_dist), "k": k,
-                              "conf": self.live_conf}
+                              "conf": self.live_conf, "win_from": len(self._win) - 1}
         elif self._peak is not None and inl < 0.6 * self._peak["inl"]:
             self._candidate(self._peak)
 
+    def _centroid(self):
+        """Home's raw travel from ALL the home-view matches of this pass: each view's matches, less the view's offset
+        from home, weighted by inliers (those >= 70 % of the best)."""
+        if not self._win:
+            return None
+        top = max(max(x[1]) if x[1] else 0 for x in self._win)
+        if top < self.cfg.min_inliers:
+            return None
+        num = den = 0.0
+        for d, inls in self._win:
+            for i, n in enumerate(inls):
+                if n >= 0.7 * top and i < len(self.refs):
+                    off = self.refs[i]["d"] - self.d_home
+                    num += n * (d - off)
+                    den += n
+        return num / den if den else None
+
     def _candidate(self, p) -> None:
-        """The home view's peak: home if the road's shape after it matches the shape after home (checked on)."""
+        """The home view's peak (the moment of DETECTION). Confirmed at once when home was already confirmed ahead
+        (the approach), else by the road's shape after it (checked on)."""
         self._peak = None
+        off = self.refs[p["ref"]]["d"] - self.d_home
+        p["home_peak"] = p["d"] - off
+        p["home_cent"] = self._centroid()
+        p["home"] = p["home_cent"] if (self.cfg.home_estimate == "centroid" and p["home_cent"] is not None) \
+            else p["home_peak"]
+        self._win = []
+        e = self._early
+        if e is not None and abs(p["home"] - e["h"]) <= 0.25:
+            self._early = None
+            self._confirm(p, e["rms"], method="approach", t_conf=e["t_confirm"], d_conf=e["d_confirm"])
+            return
         self._checks.append({"p": p, "prof": [(0.0, 0.0)]})
 
-    def _road_shape(self, raw, raw_dist) -> None:
+    # ---- early: the approach (the 40 cm before home, learned on the first lap)
+    def _build_approach(self, home_at) -> None:
+        if self.approach is not None or self._appr_todo:
+            return
+        tr = np.array(self._track) if self._track else None
+        if tr is None or tr[0, 0] > home_at - max(self.cfg.approach_at_m) - 0.01:
+            return                                                # the memory does not reach back far enough
+        g = np.arange(-max(self.cfg.approach_at_m), 0.0 + 1e-9, 0.01)
+        y = np.interp(home_at + g, tr[:, 0], tr[:, 4])
+        self.appr_prof = (g, y - y[-1])
+        for a in self.cfg.approach_at_m:
+            near = [x for x in self._frames if abs(x[0] - (home_at - a)) <= 0.015]
+            if near:
+                self._appr_todo.append((a, min(near, key=lambda x: abs(x[0] - (home_at - a)))[1]))
+
+    def _approach(self, t, feats, sv, raw_dist) -> None:
+        c = self.cfg
+        _, all_ = self._match_refs(feats, sv, self.approach)
+        for j, (inl, turn) in enumerate(all_):
+            a = self.approach[j]["a"]
+            ok = inl >= c.min_inliers and abs(math.degrees(turn)) <= c.max_img_turn_deg
+            pk = self._appr_pk.get(a)
+            if ok and (pk is None or inl > pk[0]):
+                self._appr_pk[a] = (inl, float(raw_dist), False)
+            elif pk is not None and not pk[2] and inl < 0.6 * pk[0]:
+                self._appr_pk[a] = (pk[0], pk[1], True)           # its peak passed: home predicted a metres on
+                self._preds.append(pk[1] + a)
+        if len(self._preds) >= 2:
+            pr = sorted(self._preds)
+            for i in range(len(pr) - 1):
+                if pr[i + 1] - pr[i] <= c.approach_agree_m:
+                    self._early_check(t, float(np.median(pr)), raw_dist)
+                    return
+
+    def _early_check(self, t, h, raw_dist) -> None:
+        """Home predicted at raw travel h: the road's shape driven so far must match the 40 cm before home."""
+        g0, y0 = self.appr_prof
+        lo = h + g0[0]
+        if self._track[0][0] > lo or raw_dist - lo < 0.15:
+            return
+        hi = min(raw_dist, h)
+        gg, yy = self._heading_rel(lo, hi, 0.01)
+        ref = np.interp(gg + g0[0], g0, y0)
+        ref = ref - ref[0]
+        rms = float(np.degrees(np.sqrt(np.mean((yy - ref) ** 2))))
+        self._preds = []
+        if rms <= self.cfg.geo_tol_deg:
+            self._early = {"h": h, "t_confirm": t, "d_confirm": float(raw_dist), "rms": rms}
+            self._say("Home ahead", t)
+        else:
+            self.rejected.append({"t": round(t, 3), "inliers": 0, "road_shape_rms_deg": round(rms, 1),
+                                  "raw_dist_m": round(raw_dist, 3), "kind": "approach"})
+
+    def _approach_end(self, t, raw_dist) -> None:
+        """Home confirmed ahead but its view never peaked: the pass at the predicted place (approach only)."""
+        e = self._early
+        if e is None or raw_dist < e["h"] + 0.40:
+            return
+        self._early = None
+        at = self._at(e["h"])
+        if at is None:
+            return
+        tt, x, y, yaw, mx, my, myaw = at
+        p = {"inl": 0, "turn": 0.0, "ref": 0, "t": tt, "raw": np.array([x, y, yaw]), "map": np.array([mx, my, myaw]),
+             "d": e["h"], "k": 1, "conf": 0.0, "home_peak": e["h"], "home_cent": None, "home": e["h"]}
+        self._confirm(p, e["rms"], method="approach only", t_conf=e["t_confirm"], d_conf=e["d_confirm"])
+
+    def _road_shape(self, t, raw, raw_dist) -> None:
         for ck in list(self._checks):
             if ck in self._checks:                # a pass confirmed this frame drops the others
-                self._check_one(ck, raw, raw_dist)
+                self._check_one(ck, t, raw, raw_dist)
 
-    def _check_one(self, ck, raw, raw_dist) -> None:
+    def _check_one(self, ck, t, raw, raw_dist) -> None:
         p = ck["p"]
         dd = raw_dist - p["d"]
         if dd > ck["prof"][-1][0] + 0.005:
@@ -271,7 +426,7 @@ class HomeTracker:
         if dd < span or span < 0.1:
             if span < 0.1:                                        # too little of home's shape known: view alone
                 self._checks.remove(ck)
-                self._confirm(p, None)
+                self._confirm(p, None, t_conf=t, d_conf=raw_dist)
             return
         hd, hy = np.array(self.home_prof).T
         cd, cy = np.array(ck["prof"]).T
@@ -281,12 +436,12 @@ class HomeTracker:
         rms = float(np.degrees(np.sqrt(np.mean((now - home) ** 2))))
         self._checks.remove(ck)
         if rms <= self.cfg.geo_tol_deg:
-            self._confirm(p, rms)
+            self._confirm(p, rms, t_conf=t, d_conf=raw_dist)
         else:
             self.rejected.append({"t": round(p["t"], 3), "inliers": p["inl"], "road_shape_rms_deg": round(rms, 1),
                                   "raw_dist_m": round(p["d"], 3)})
 
-    def _confirm(self, p, rms=None) -> None:
+    def _confirm(self, p, rms=None, method="after", t_conf=None, d_conf=None) -> None:
         """A pass of home, at its inlier peak. Measured against the reference view that matched: raw turn since
         home vs whole turns + the view's rotation, raw and map position vs where that view was taken."""
         self._peak = None
@@ -306,14 +461,22 @@ class HomeTracker:
                "map_pos_err_cm": round(float(np.hypot(*(p["map"][:2] - r["map"][:2]))) * 100, 1),
                "map_heading_err_deg": round(math.degrees(_wrap(p["map"][2] - (r["map"][2] + p["turn"]))), 2),
                "conf": round(p["conf"], 2), "raw_dist_m": round(p["d"], 3),
-               "home_at_m": round(p["d"] - (r["d"] - self.d_home), 3),   # raw travel when at home (view's offset)
-               "road_shape_rms_deg": None if rms is None else round(rms, 1)}
+               "home_at_m": round(p.get("home", p["d"] - (r["d"] - self.d_home)), 3),   # raw travel at home
+               "home_at_peak_m": None if p.get("home_peak") is None else round(p["home_peak"], 3),
+               "home_at_centroid_m": None if p.get("home_cent") is None else round(p["home_cent"], 3),
+               "road_shape_rms_deg": None if rms is None else round(rms, 1),
+               # DETECTION = the home view's peak (or the predicted place); CONFIRMATION = when it was accepted
+               "method": method, "t_detect": round(p["t"], 3),
+               "t_confirm": None if t_conf is None else round(t_conf, 3),
+               "confirm_gap_cm": None if d_conf is None else round((d_conf - p.get("home", p["d"])) * 100, 1)}
         self.passes.append(row)
         self._last = (p["t"], p["d"], float(p["raw"][2]))
         self._last_xy = np.array(p["raw"][:2], float)
         self._checks = []                         # the other views of this pass: the same pass, not counted again
         self._peak = None
-        self._say("Home Detected", p["t"])
+        self._win, self._appr_pk, self._preds = [], {}, []
+        self._say("Home Detected", p["t"] if t_conf is None else max(p["t"], t_conf))
+        self._build_approach(row["home_at_m"])
         rt = self.returns[-1] if self.returns else None
         if rt is not None and rt.get("visual_err_cm") is None and rt.get("stop_at_m") is not None \
                 and abs(p["d"] - rt["stop_at_m"]) < 1.5:

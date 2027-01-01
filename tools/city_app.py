@@ -315,7 +315,10 @@ PAGE = """<!DOCTYPE html>
 <script>
 const $ = id => document.getElementById(id);
 async function finish(){ if(!confirm('Finish the drive? The car stops and the run is saved.')) return;
-  try{ await fetch('/finish',{method:'POST'}); }catch(e){} $('b_fin').textContent='Saving the run...'; }
+  try{ await fetch('/finish',{method:'POST'}); }catch(e){} $('b_fin').textContent='Saving the run...';
+  // 01-01: the drive program ends when the run is saved (this page then loses it): say so, the report opens by itself
+  const iv = setInterval(async () => { try{ await fetch('/status'); }catch(e){ clearInterval(iv);
+    $('b_fin').textContent = 'Saved. The run report opens in the browser (report.html in the run folder).'; } }, 1000); }
 async function cmd(c){ try{ await fetch('/city/'+c,{method:'POST'}); }catch(e){} poll(); }
 async function place(e){ const r=e.target.getBoundingClientRect();
   try{ await fetch('/place?x='+((e.clientX-r.left)/r.width)+'&y='+((e.clientY-r.top)/r.height),{method:'POST'}); }catch(err){} }

@@ -42,7 +42,7 @@ def reference(run: Path, folder: Path):
     from mobilcar.asg_engine import make_pipeline
     from mobilcar.config import load_config
     from tools.odometry_live import OdometryCore, lane_cue, make_drive
-    cache = folder / "reference.pkl"
+    cache = folder / "reference2.pkl"
     if cache.exists():
         return pickle.loads(cache.read_bytes())
     pipe = make_pipeline(load_config(ROOT / CONFIG))
@@ -58,7 +58,7 @@ def reference(run: Path, folder: Path):
         cues.append(cue)
         core.step(cue, frame, t, wheel, speed)
     lap = core.lap()
-    log = np.array([(r[0], r[5], r[6], r[7], 1.0 if r[8] == "localized" else 0.0, r[3]) for r in core.log])
+    log = np.array([(r[0], r[5], r[6], r[7], 1.0 if r[8] == "localized" else 0.0, r[3], r[4]) for r in core.log])
     ref = {"cues": cues, "rows": rows[:len(cues)], "lap": lap, "log": log}
     folder.mkdir(parents=True, exist_ok=True)
     cache.write_bytes(pickle.dumps(ref))
@@ -72,13 +72,36 @@ def along(lap: np.ndarray, xy: np.ndarray) -> np.ndarray:
     return s[i], float(seg.sum())
 
 
+SMOOTH_S = 2.5
+
+
+def ref_progress(ref):
+    """The reference position along the lap, per frame: the raw travel (smooth, locally exact) + the map's offset
+    from it as a running median over +-2.5 s (a single visual fix's jump of the map does not move it).
+    Returns (s in [0, L), L, unwrapped progress)."""
+    log = ref["log"]
+    t, d = log[:, 0], log[:, 6]
+    s_map, L = along(ref["lap"], log[:, 1:3])
+    prog_map = np.r_[0.0, np.cumsum((np.diff(s_map) + L / 2) % L - L / 2)]
+    off = prog_map - d
+    sm = np.empty_like(off)
+    j0 = j1 = 0
+    for i in range(len(t)):
+        while t[j0] < t[i] - SMOOTH_S:
+            j0 += 1
+        while j1 < len(t) - 1 and t[j1 + 1] <= t[i] + SMOOTH_S:
+            j1 += 1
+        sm[i] = np.median(off[j0:j1 + 1])
+    prog = d + sm
+    return prog % L, L, prog
+
+
 def pick_starts(ref, n: int, laps: float):
     """n frames on straights and n in turns: localized, moving, with `laps` laps of video after them."""
     log, rows = ref["log"], ref["rows"]
     t, yaw, loc = log[:, 0], log[:, 5], log[:, 4] > 0
     rate = np.degrees(np.gradient(np.unwrap(yaw), t))
-    s, L = along(ref["lap"], log[:, 1:3])
-    prog = np.r_[0.0, np.cumsum((np.diff(s) + L / 2) % L - L / 2)]        # along-lap progress, unwrapped
+    s, L, prog = ref_progress(ref)
     speed = np.array([r[2] for r in rows])
     ok = loc & (speed > 0)
     ok &= np.array([prog[-1] - prog[i] >= (laps - 0.9) * L for i in range(len(prog))])

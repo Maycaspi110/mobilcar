@@ -42,7 +42,7 @@ class Learner:
         self._landmarks = []
         self.s = 0.0
         self.twin = twin                 # another place whose view looks like home's (repeated scenery)
-        self.start_view = SimpleNamespace(match_features=self._match)
+        self.start_view = SimpleNamespace(match_features=self._match, _detect=lambda f: ("view", f))
         self.pose = np.zeros(3)
 
     def _match(self, feats, ref):
@@ -66,10 +66,10 @@ def drive(s0, laps=2.3, v=0.16, drift_deg_per_m=0.6, twin=None):
         p = true_pose(s)
         drift = math.radians(drift_deg_per_m) * travelled
         dx, dy = p[0] - p0[0], p[1] - p0[1]
-        raw = (c * dx - sn * dy, sn * dx + c * dy, p[2] - p0[2] + 2 * math.pi * math.floor((s - s0) / L + 1e-9)
+        raw = (c * dx - sn * dy, sn * dx + c * dy, p[2] - p0[2] + 2 * math.pi * (math.floor(s / L) - math.floor(s0 / L))
                + drift)
         m.pose = np.array(raw)
-        tr.step(t, None, m, None, raw, travelled, v, True, 20.0, False, lambda f, _t, s=s: ("view", s % L))
+        tr.step(t, s % L, m, None, raw, travelled, v, True, 20.0, False, lambda f, _t, s=s: ("view", s % L))
         s += v * 0.04
         travelled += v * 0.04
         t += 0.04
@@ -88,8 +88,9 @@ def test_home_is_found_again_at_the_end_of_the_first_lap_from_any_start():
 
 
 def test_a_place_that_looks_like_home_but_has_another_road_shape_is_not_home():
-    # home on a straight; a look-alike view 0.9 lap on, in the turn before it (whole turns and near in raw position)
-    tr, truth = drive(0.05, laps=1.3, twin=0.9 * L)
+    # home on a straight; a look-alike view 0.86 lap on, inside the turn before it (35 cm of turn after it; at 0.9 lap
+    # only 24 cm of turn is left and its shape is close to the straight's: a truly ambiguous place)
+    tr, truth = drive(0.05, laps=1.3, twin=0.86 * L)
     assert len(tr.passes) == 1 and abs(tr.passes[0]["home_at_m"] - truth[0]) < 0.03, tr.passes
     assert tr.rejected, "the look-alike was not checked"
 
@@ -103,3 +104,16 @@ def test_every_run_learns_its_own_home():
     a, _ = drive(0.1, laps=0.2)
     b, _ = drive(S + 0.4, laps=0.2)
     assert a.refs[0]["feats"][1] != b.refs[0]["feats"][1] and np.allclose(a.home_raw, 0) and np.allclose(b.home_raw, 0)
+
+
+def test_after_the_first_lap_home_is_confirmed_before_the_car_reaches_it():
+    """The approach (the views and the road's shape of the 40 cm before home, from the first lap): from the second
+    lap on, home is confirmed AHEAD; the detection (home view peak) and the confirmation are kept apart."""
+    for s0 in (0.25, S + 0.5):
+        tr, truth = drive(s0, laps=2.6)
+        assert len(tr.passes) == 2 and tr.approach and len(tr.approach) == 4
+        first, second = tr.passes
+        assert first["method"] == "after" and first["confirm_gap_cm"] > 0          # confirmed 40 cm past home
+        assert second["method"] == "approach" and second["confirm_gap_cm"] < 0      # confirmed before home
+        assert second["t_confirm"] < second["t_detect"]
+        assert abs(second["home_at_m"] - truth[1]) < 0.03
